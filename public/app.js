@@ -19,6 +19,7 @@ import {
   walkState,
   catalogueCards,
   coveredPilot,
+  coveredListings,
 } from "./core.js";
 const $ = (id) => document.getElementById(id),
   on = (id, fn) => ($(id).onclick = fn),
@@ -489,8 +490,25 @@ async function refresh() {
       });
   }
   const places = [...sites.values()];
+  const overlaps = personal ? coveredListings(pins, places) : new Set();
+  if (pages && feeds.some((f) => f.pins.length)) {
+    const listed = pins.filter((p) => p.provider);
+    const covered = listed.filter(
+      (p) => sites.has(p.id) || overlaps.has(p.id),
+    ).length;
+    $("pilotNote").firstChild.textContent =
+      listed.length -
+      covered +
+      " listed · " +
+      places.length +
+      " community" +
+      (covered ? " · " + covered + " overlaps grouped" : "");
+  }
   pins = pins.filter(
-    (p) => !sites.has(p.id) && (!personal || !coveredPilot(p, places)),
+    (p) =>
+      !overlaps.has(p.id) &&
+      !sites.has(p.id) &&
+      (!personal || !coveredPilot(p, places)),
   );
   pins.push(...sites.values());
   pins.sort((a, b) => a.title.localeCompare(b.title, "en", { numeric: true }));
@@ -839,6 +857,7 @@ async function select(p, fallback = false) {
   });
   on("imagery", () => imagery(p, show));
   if (origin) $("directions").style.flexBasis = "100%";
+  if (personal) $("record").innerHTML = icon("camera") + "Add photos or visit";
   on("record", () => capture(p));
   if (personal && p.site) {
     $("detail")
@@ -999,7 +1018,12 @@ async function capture(p, draft) {
       photos: [],
       lat: p.lat,
       lon: p.lon,
-      title: p.site || p.lead || p.pilot ? p.title : "",
+      title:
+        p.site || p.lead || p.pilot
+          ? p.title
+          : p.provider
+            ? [p.title, p.corner].filter(Boolean).join(" · ")
+            : "",
       area: p.site || p.lead ? p.area : "",
       date: new Date().toLocaleDateString("sv-SE"),
     };
@@ -1064,12 +1088,8 @@ async function capture(p, draft) {
   );
   const form = $("visit");
   if (personal && p.provider && !p.site) {
-    form
-      .querySelector("details")
-      .insertAdjacentHTML(
-        "beforebegin",
-        '<label><span><input type="checkbox" required> I checked this location on site.</span></label>',
-      );
+    $("modal").querySelector("h2").textContent =
+      p.title + (p.corner ? " · " + p.corner : "");
   }
   async function persist() {
     Object.assign(d, Object.fromEntries(new FormData(form)), {

@@ -58,6 +58,13 @@ try {
     text: await p.innerText("#pilotNote"),
   });
   assert(count >= total);
+  assert.equal(
+    await p
+      .locator(".stop.visited")
+      .filter({ hasText: /15 Ave .* 8 St SW/ })
+      .count(),
+    2,
+  );
   await p.locator(".stop").filter({ hasText: "Listed" }).first().click();
   await p.click("#record");
   assert(await p.isHidden("#accessKey"));

@@ -79,18 +79,53 @@ export function walkState(p, progress, deviceOnly = false) {
   return sharedVisit(p) || own;
 }
 
+const roads = (s) =>
+  (s || "")
+    .match(
+      /^(\d+)(?:st|nd|rd|th)?\s+ave(?:nue)?\s*(?:and|&|\+)\s*(\d+[a-z]?)(?:st|nd|rd|th)?\s+st(?:reet)?\b/i,
+    )
+    ?.slice(1)
+    .join("/")
+    .toLowerCase();
+
+// Display-only matching. Preserve all shared sites and never use a single
+// observation to cover multiple operator corners.
+export function coveredListings(pins, sites) {
+  const matches = new Set();
+  const taken = new Set(pins.filter((p) => p.provider).map((p) => p.id));
+  const pairs = [];
+  for (const p of pins) {
+    if (!p.provider || !roads(p.title)) continue;
+    for (const v of sites) {
+      if (
+        taken.has(v.id) ||
+        !["visited", "no art"].includes(sharedVisit(v)) ||
+        roads(p.title) !== roads(v.title)
+      )
+        continue;
+      const corner = v.title.match(/\b(NE|NW|SE|SW) corner\b/i)?.[1];
+      if (
+        corner &&
+        p.corner &&
+        !p.corner.toUpperCase().includes(corner.toUpperCase())
+      )
+        continue;
+      const metres = distance(p, v);
+      if (metres <= 20) pairs.push({ p, v, metres });
+    }
+  }
+  for (const { p, v } of pairs.sort((a, b) => a.metres - b.metres)) {
+    if (matches.has(p.id) || taken.has(v.id)) continue;
+    matches.add(p.id);
+    taken.add(v.id);
+  }
+  return matches;
+}
+
 // Pilot pins stand for intersections, never individual verified corners.
 // Suppress only the generic lead, never either of two observed sites.
 export function coveredPilot(p, sites) {
   if (!p.pilot) return false;
-  const roads = (s) =>
-    s
-      .match(
-        /^(\d+)(?:st|nd|rd|th)?\s+ave(?:nue)?\s*(?:and|&|\+)\s*(\d+[a-z]?)(?:st|nd|rd|th)?\s+st(?:reet)?\b/i,
-      )
-      ?.slice(1)
-      .join("/")
-      .toLowerCase();
   const key = roads(p.title);
   return (
     !!key &&

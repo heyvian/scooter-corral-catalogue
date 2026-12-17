@@ -214,3 +214,35 @@ test("catalogue keeps opposite pins separate and searches historical notes witho
   );
   assert.equal(visits.length, 3);
 });
+import { coveredListings } from "./public/core.js";
+test("only one provider pin per documented stop is suppressed, keeping separate corners", () => {
+  const listing = {
+    provider: "Test",
+    id: "x",
+    title: "12 Ave + 5 St SW",
+    lat: 51,
+    lon: -114,
+    corner: "NE Corner",
+  };
+  const visit = {
+    site: "a",
+    id: "a",
+    title: "12th Avenue and 5th Street",
+    lat: 51.0001,
+    lon: -114,
+    status: "Artwork present",
+  };
+  const other = { ...listing, id: "y", lat: 51.00026 };
+  assert.deepEqual([...coveredListings([other, listing], [visit])], ["x"]);
+  for (const changed of [
+    { lat: 51.001 },
+    { title: "12 Ave + 5A St" },
+    { title: "12 Ave + 5 St · NW Corner" },
+    { status: "Couldn’t find corral" },
+  ]) {
+    assert.equal(
+      coveredListings([listing], [{ ...visit, ...changed }]).size,
+      0,
+    );
+  }
+});
