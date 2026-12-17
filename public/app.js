@@ -1,10 +1,14 @@
 import { imagery } from "./imagery.js";
-import { pilot, route } from "./pages.js";
+import { pilot, route, fieldConnection } from "./pages.js";
 const pages = document.documentElement.hasAttribute("data-pages");
 // The owner-only field map uses same-origin GBFS and walking APIs, with a
 // personal on-device catalogue. The standard server view retains moderation.
 const field = !pages && new URLSearchParams(location.search).has("field");
 const personal = pages || field;
+let connectedFeeds = null,
+  connection,
+  refreshVersion = 0,
+  expiry;
 import { distance, rank, decode } from "./core.js";
 const $ = (id) => document.getElementById(id),
   on = (id, fn) => ($(id).onclick = fn),
@@ -46,7 +50,7 @@ function toast(msg) {
 }
 async function api(path, body, key) {
   if (pages || (field && path === "catalogue")) {
-    if (path === "feeds") return [];
+    if (path === "feeds") return connectedFeeds || [];
     if (path === "walk") return route(body);
     if (path === "catalogue")
       return (await db("getAll"))
@@ -315,6 +319,7 @@ function fit() {
     map.fitBounds(points.map(coord), { padding: [40, 45], maxZoom: 16 });
 }
 async function refresh() {
+  const version = ++refreshVersion;
   try {
     feeds = await api("feeds");
   } catch {
@@ -329,13 +334,14 @@ async function refresh() {
       if (p.station_id) p.id = await stopKey(p);
     }),
   );
-  if (pages) {
+  if (pages && !connectedFeeds) {
     try {
       live.push(...(await pilot()));
     } catch {
       $("pilotNote").firstChild.textContent = "Pilot locations unavailable.";
     }
   }
+  if (version !== refreshVersion) return;
   if (personal) {
     const leads = JSON.parse(localStorage.scoutLeads || "[]");
     live.push(...leads);
@@ -383,7 +389,7 @@ async function refresh() {
   }
 }
 on("source", () =>
-  pages
+  pages && !connectedFeeds
     ? show(
         '<h2>Location sources</h2><p>Unverified intersections come from <a href="https://data.calgary.ca/d/qr97-4jvx" target="_blank" rel="noopener">City of Calgary Traffic Signals</a> along the <a href="https://newsroom.calgary.ca/city-pilots-e-scooter-corrals-making-sidewalks-more-accessible/" target="_blank" rel="noopener">17 Avenue pilot area</a>. Each pin marks an intersection to explore. Your observations are stored in this browser.</p>',
       )
@@ -403,7 +409,7 @@ on("source", () =>
                   ? "Updated " +
                     new Date(f.updated * 1000).toLocaleString() +
                     " · " +
-                    f.flagged +
+                    esc(f.flagged) +
                     " flagged"
                   : "") +
                 "</p>",
@@ -1456,6 +1462,7 @@ on("help", () => {
       '<button id="forgetField">Forget private map link</button>',
     );
     on("forgetField", () => {
+      connection.disconnect();
       delete localStorage.scoutFieldHost;
       dialog.close();
     });
@@ -1480,20 +1487,43 @@ if (pages) {
   );
 }
 if (pages) {
-  // A personal field URL is never included in the public build or sent to GitHub.
-  const validHost = (host) =>
-    /^[a-z0-9]+--3000--preview[.]chatgpt[.]site$/.test(host);
-  const incoming = new URLSearchParams(location.hash.slice(1)).get("field");
-  if (validHost(incoming)) {
-    localStorage.scoutFieldHost = incoming;
-    history.replaceState(null, "", location.pathname);
-  }
-  const openMap = (host) => location.assign("https://" + host + "/?field");
+  connection = fieldConnection(async (next) => {
+    clearTimeout(expiry);
+    const changed = !!next !== !!connectedFeeds;
+    connectedFeeds = next;
+    if (next) {
+      const expires = Math.min(
+        ...next
+          .filter((f) => f.pins.length)
+          .map((f) => f.updated * 1000 + 599000),
+      );
+      expiry = setTimeout(
+        () => connection.disconnect(),
+        Math.max(0, Math.min(599000, expires - Date.now())),
+      );
+    }
+    if (changed) {
+      clearTarget();
+      ordered = null;
+      filter = "all";
+      central = false;
+      $("search").value = "";
+    }
+    $("pilotNote").firstChild.textContent = next
+      ? next.reduce((n, f) => n + f.pins.length, 0) +
+        " citywide listings · Private"
+      : "17 Ave pilot · Suspected only";
+    $("fieldLink").textContent = next ? "Disconnect" : "All Calgary →";
+    await refresh();
+    if (changed) fit();
+  }, toast);
+  const { validHost } = connection;
   on("fieldLink", () => {
+    if (connectedFeeds) return connection.disconnect();
     const host = localStorage.scoutFieldHost;
-    if (validHost(host)) return openMap(host);
+    if (validHost(host)) return connection.open(host);
     show(
-      '<h2>All Calgary</h2><p>The public map shows suspected pilot intersections. Live citywide listings require access to your private field map. Visits stay in the browser where you record them.</p><form id="connect"><label>Private map URL<input required name="url" type="url" placeholder="https://…--3000--preview.chatgpt.site/"></label><p id="invalid"></p><button class="primary">Open field map</button></form>',
+      '<h2>All Calgary</h2><p>The public map shows suspected pilot intersections. Live citywide listings require access to your private field map. Visits stay in the browser where you record them.</p><form id="connect"><label>Private map URL<input required name="url" type="url" placeholder="https://…--3000--preview.chatgpt.site/"></label><p id="invalid"></p><button class="primary">Connect field map</button></form>',
     );
     $("connect").onsubmit = (e) => {
       e.preventDefault();
@@ -1502,7 +1532,8 @@ if (pages) {
         return ($("invalid").textContent =
           "Enter a private Cloud preview URL for port 3000.");
       localStorage.scoutFieldHost = url.hostname;
-      openMap(url.hostname);
+      dialog.close();
+      connection.open(url.hostname);
     };
   });
 }
@@ -1519,9 +1550,12 @@ setInterval(() => {
     !document.hidden ||
     feeds.some((f) => f.updated * 1000 < Date.now() - 540000)
   )
-    refresh();
+    connectedFeeds ? connection.request() : refresh();
   sync();
 }, 55000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && connectedFeeds) connection.request();
+});
 window.addEventListener("online", () => {
   refresh();
   sync();
