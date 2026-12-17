@@ -112,6 +112,7 @@ test("street photos exclude distant or unsafe URLs and repeated sequences", asyn
     lat: 51,
     lng: -114,
     imageLthUrl: "https://cdn.kartaview.org/test",
+    shotDate: "2025-07-20 10:00:00",
     sequenceId: 3,
     sequenceIndex: 2,
   };
@@ -129,4 +130,35 @@ test("street photos exclude distant or unsafe URLs and repeated sequences", asyn
     }),
   }));
   assert.equal((await street({ lat: 51, lon: -114 })).length, 1);
+});
+
+import { findPanels } from "./public/recognition.js";
+import { captureDate } from "./public/imagery.js";
+test("capture date excludes pre-pilot, incomplete, invalid and future dates", () => {
+  for (const value of [
+    "2024-06-30",
+    "2018-02-02",
+    "2024",
+    "2025-02-31",
+    "2100-08-22",
+    undefined,
+  ])
+    assert.equal(captureDate(value), null);
+  assert.equal(captureDate("2024-07-15 10:00:00.000"), "2024-07-15");
+});
+test("recognition needs adjacent painted panels with visible framing", () => {
+  const width = 320,
+    height = 200,
+    data = new Uint8ClampedArray(width * height * 4);
+  const detect = () => findPanels({ width, height, data });
+  const fill = (x, y, w, h, rgb) => {
+    for (let j = y; j < y + h; j++)
+      for (let i = x; i < x + w; i++) data.set(rgb, 4 * (j * width + i));
+  };
+  fill(0, 0, width, height, [40, 40, 40]);
+  fill(50, 100, 127, 40, [215, 215, 215]);
+  fill(56, 106, 54, 28, [10, 150, 170]);
+  assert.equal(detect(), null);
+  fill(116, 106, 55, 28, [250, 65, 30]);
+  assert.ok(detect());
 });

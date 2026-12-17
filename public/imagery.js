@@ -1,3 +1,20 @@
+import { inspectPhoto } from "./recognition.js";
+const radius = 40;
+// The City announced its 17 Avenue pilot in July 2024. Require a capture
+// date accurate to at least the month, never an upload date.
+export function captureDate(value) {
+  const iso = plain(value).match(/^(\d{4}-\d{2})(-\d{2})?(?:$|[T ])/);
+  if (!iso || iso[1] < "2024-07") return null;
+  const date = iso[1] + (iso[2] || "-01");
+  const parsed = Date.parse(date);
+  if (
+    !Number.isFinite(parsed) ||
+    new Date(parsed).toISOString().slice(0, 10) !== date ||
+    parsed > Date.now()
+  )
+    return null;
+  return iso[1] + (iso[2] || "");
+}
 import { distance } from "./core.js";
 
 export function linksFor({ lat, lon, title, area }) {
@@ -71,8 +88,8 @@ export async function commons(p) {
     generator: "geosearch",
     ggsnamespace: 6,
     ggscoord: p.lat + "|" + p.lon,
-    ggsradius: 300,
-    ggslimit: 24,
+    ggsradius: radius,
+    ggslimit: 50,
     prop: "coordinates|imageinfo",
     iiprop: "url|extmetadata|mime",
     iiextmetadatafilter: "Artist|LicenseShortName|LicenseUrl|DateTimeOriginal",
@@ -97,8 +114,10 @@ export async function commons(p) {
     const link = safe(info.descriptionurl, ["commons.wikimedia.org"]);
     const author = plain(meta?.Artist?.value),
       license = plain(meta?.LicenseShortName?.value);
-    const metres = Math.round(distance(p, point));
-    if (!src || !link || !author || !license || !(metres <= 300)) continue;
+    const date = captureDate(meta?.DateTimeOriginal?.value);
+    if (!date) continue;
+    const metres = distance(p, point);
+    if (!src || !link || !author || !license || !(metres <= radius)) continue;
     results.push({
       src,
       link,
@@ -107,7 +126,7 @@ export async function commons(p) {
       license,
       licenseUrl: safe(meta.LicenseUrl?.value, ["creativecommons.org"]),
       title: page.title.replace(/^File:/, "").replace(/\.[^.]+$/, ""),
-      date: plain(meta.DateTimeOriginal?.value).match(/\b\d{4}\b/)?.[0],
+      date,
     });
   }
   return results.sort((a, b) => a.metres - b.metres).slice(0, 6);
@@ -116,7 +135,7 @@ export async function street(p) {
   const params = new URLSearchParams({
     lat: p.lat,
     lng: p.lon,
-    radius: 120,
+    radius,
     itemsPerPage: 40,
     orderBy: "id",
     orderDirection: "DESC",
@@ -125,10 +144,12 @@ export async function street(p) {
   const shots = [];
   for (const v of data.result.data) {
     const src = safe(v.imageLthUrl, ["cdn.kartaview.org"]);
-    const metres = Math.round(distance(p, { lat: +v.lat, lon: +v.lng }));
+    const date = captureDate(v.shotDate);
+    if (!date) continue;
+    const metres = distance(p, { lat: +v.lat, lon: +v.lng });
     if (
       !src ||
-      !(metres <= 120) ||
+      !(metres <= radius) ||
       !/^\d+$/.test(v.sequenceId) ||
       !/^\d+$/.test(v.sequenceIndex)
     )
@@ -141,7 +162,7 @@ export async function street(p) {
         "https://kartaview.org/details/" + v.sequenceId + "/" + v.sequenceIndex,
       title: "Street photo",
       author: v.user?.username || "KartaView contributors",
-      date: v.shotDate?.slice(0, 10),
+      date,
       license: "CC BY-SA 4.0",
       licenseUrl: "https://creativecommons.org/licenses/by-sa/4.0/",
     });
@@ -165,57 +186,93 @@ function external(label, href) {
   a.rel = "noopener noreferrer";
   return a;
 }
+async function searchPhotos(p, body) {
+  const sources = await Promise.allSettled([street(p), commons(p)]);
+  if (!body.isConnected) return;
+  const rows = sources.flatMap((result) => result.value || []);
+  const warning = sources.some((r) => r.status === "rejected");
+  const status = document.createElement("p"),
+    grid = document.createElement("div");
+  grid.className = "photoGrid";
+  body.replaceChildren(status, grid);
+  let skipped = 0;
+  for (let i = 0; i < rows.length; i += 2) {
+    if (!body.isConnected) return;
+    status.textContent = "Checking photos for paired panels…";
+    await Promise.all(
+      rows.slice(i, i + 2).map(async (item) => {
+        let result;
+        try {
+          result = await inspectPhoto(item.src);
+        } catch {
+          skipped++;
+          return;
+        }
+        if (!result || !body.isConnected) return;
+        const card = document.createElement("div"),
+          link = external(item.title, item.link),
+          caption = document.createElement("p");
+        link.prepend(result);
+        caption.textContent =
+          [Math.round(item.metres) + " m", item.date, item.author].join(" · ") +
+          " · ";
+        caption.append(
+          item.licenseUrl
+            ? external(item.license, item.licenseUrl)
+            : item.license,
+        );
+        card.append(link, caption);
+        grid.append(card);
+      }),
+    );
+  }
+  status.textContent = grid.childElementCount
+    ? "Possible matches · Check the highlighted panels."
+    : !rows.length
+      ? "No eligible photos found here."
+      : "No clear panel pairs detected.";
+  if (warning || skipped)
+    status.textContent += " Some sources or photos could not be checked.";
+  if (!grid.childElementCount) grid.remove();
+}
 export function imagery(p, show) {
-  show(
-    '<h2>Nearby photos</h2><strong id="where"></strong><p>These images may predate the artwork or show a different corner. Check the date and angle before visiting.</p><div class="photoLinks"></div><p>Photo searches use the selected pin. Social and image searches use the place name. Your walking origin stays private.</p><div id="matches" class="stack"></div>',
-  );
+  show(`<h2>Nearby photos</h2><strong id="where"></strong>
+ <p>Only photos within 40 m, dated July 2024 or later, with a possible pair of framed artwork panels are shown.</p>
+ <div id="matches" class="stack" role="status">Looking for nearby photos…</div>
+ <p>Visual checks can mistake signs for panels or miss a corral. <a target="_blank" rel="noopener noreferrer" href="https://newsroom.calgary.ca/city-pilots-e-scooter-corrals-making-sidewalks-more-accessible/">See the City’s example</a>.</p>
+ <button id="scanPhoto">Check a photo on this device</button>
+ <input hidden type="file" accept="image/jpeg,image/png,image/webp" id="scanFile">
+ <div id="scanResult" role="status" class="stack" hidden></div>
+ <h3>Search other sources</h3><div class="photoLinks"></div>
+ <p>KartaView and Wikimedia Commons receive the pin location. External links open unfiltered searches using the pin or place name.</p>`);
   document.getElementById("where").textContent =
     p.title + " · " + p.lat.toFixed(5) + ", " + p.lon.toFixed(5);
   const links = document.querySelector(".photoLinks");
   for (const pair of linksFor(p)) links.append(external(...pair));
-  for (const [name, search] of [
-    ["KartaView · 120 m", street],
-    ["Wikimedia Commons · 300 m", commons],
-  ]) {
-    const heading = document.createElement("h3"),
-      body = document.createElement("div");
-    heading.textContent = name;
-    body.textContent = "Looking for nearby photos…";
-    body.setAttribute("role", "status");
-    document.getElementById("matches").append(heading, body);
-    search(p)
-      .then((rows) => {
-        body.textContent = rows.length ? "" : "No nearby photos found here.";
-        if (rows.length) body.className = "photoGrid";
-        for (const item of rows) {
-          const card = document.createElement("div"),
-            link = external(item.title, item.link),
-            image = new Image(),
-            caption = document.createElement("p");
-          image.alt = item.title;
-          image.referrerPolicy = "no-referrer";
-          image.onerror = () => {
-            image.remove();
-            link.textContent = "Open original ↗";
-          };
-          image.src = item.src;
-          link.prepend(image);
-          caption.textContent =
-            [item.metres + " m", item.date, item.author]
-              .filter(Boolean)
-              .join(" · ") + " · ";
-          caption.append(
-            item.licenseUrl
-              ? external(item.license, item.licenseUrl)
-              : item.license,
-          );
-          card.append(link, caption);
-          body.append(card);
-        }
-      })
-      .catch(
-        () =>
-          (body.textContent = "Photo search unavailable. Try the links above."),
-      );
-  }
+  const button = document.getElementById("scanPhoto"),
+    input = document.getElementById("scanFile"),
+    panel = document.getElementById("scanResult");
+  button.onclick = () => input.click();
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file) return;
+    input.value = "";
+    panel.hidden = false;
+    panel.textContent = "Checking on this device…";
+    button.disabled = true;
+    const url = URL.createObjectURL(file);
+    try {
+      const result = await inspectPhoto(url);
+      panel.textContent = result
+        ? "Possible corral · Inspect the highlighted area."
+        : "No clear panel pair detected.";
+      if (result) panel.append(result);
+    } catch {
+      panel.textContent = "Could not check this photo. Try a JPEG or PNG.";
+    } finally {
+      URL.revokeObjectURL(url);
+      button.disabled = false;
+    }
+  };
+  searchPhotos(p, document.getElementById("matches"));
 }

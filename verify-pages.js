@@ -32,15 +32,32 @@ try {
   );
   await p.waitForFunction(
     () =>
-      !document.getElementById("matches").textContent.includes("Looking for"),
+      !/Looking for|Checking photos/.test(
+        document.getElementById("matches").textContent,
+      ),
   );
-  await p.waitForTimeout(2500);
-  console.log((await p.textContent("#matches")).slice(0, 550));
-  const photos = await p
-    .locator("#matches img")
-    .evaluateAll((imgs) => imgs.filter((i) => i.naturalWidth > 0).length);
-  console.log(photos, "photos loaded");
-  assert.ok(photos);
+  console.log(await p.textContent("#matches"));
+  assert.ok(
+    await p
+      .locator("#matches img")
+      .evaluateAll((imgs) =>
+        imgs.every((i) => i.naturalWidth > 0 && i.closest(".detected")),
+      ),
+  );
+  if (process.env.REFERENCE_DIR) {
+    for (const name of ["city", 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+      await p.setInputFiles(
+        "#scanFile",
+        process.env.REFERENCE_DIR + "/" + name + ".jpg",
+      );
+      await p.waitForFunction(
+        () => !document.getElementById("scanPhoto").disabled,
+      );
+      const result = await p.textContent("#scanResult");
+      console.log(name, result);
+      assert.match(result, name === "city" ? /Possible corral/ : /No clear/);
+    }
+  }
   await p.click("#close");
   await p.click("#record");
   await p.fill("input[name=title]", "Local test");

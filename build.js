@@ -5,6 +5,7 @@ for (const file of [
   "app.js",
   "core.js",
   "imagery.js",
+  "recognition.js",
   "pages.js",
   "style.css",
   "sw.js",
