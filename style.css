@@ -682,3 +682,33 @@ a,
   font-size: 12px;
   margin-top: 10px;
 }
+.detected {
+  display: block;
+  position: relative;
+  margin-bottom: 6px;
+}
+.detected img:not(.leaflet-tile) {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: auto;
+  margin: 0;
+}
+.detected span {
+  position: absolute;
+  outline: 2px solid #ffed62;
+  box-shadow: 0 0 0 3px #152d40;
+  pointer-events: none;
+}
+#matches:has(.photoGrid:empty) {
+  display: block;
+}
+#matches,
+#scanResult {
+  background: #eff7f5;
+  border-radius: 12px;
+  padding: 12px;
+}
+.photoGrid {
+  grid-template-columns: 1fr;
+}
