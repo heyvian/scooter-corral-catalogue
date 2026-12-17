@@ -57,3 +57,48 @@ export function decode(s) {
   }
   return out;
 }
+
+// Shared observations are independent of the private progress dictionary.
+export function sharedVisit(p) {
+  if (!p.site) return;
+  switch (p.status) {
+    case "Artwork present":
+      return "visited";
+    case "No artwork":
+      return "no art";
+    case "Couldn’t find corral":
+      return "missed";
+    case "Removed or relocated":
+      return "removed";
+  }
+}
+
+export function walkState(p, progress, deviceOnly = false) {
+  const own = progress[p.id];
+  if (deviceOnly || (own && own !== "skip")) return own;
+  return sharedVisit(p) || own;
+}
+
+// Pilot pins stand for intersections, never individual verified corners.
+// Suppress only the generic lead, never either of two observed sites.
+export function coveredPilot(p, sites) {
+  if (!p.pilot) return false;
+  const roads = (s) =>
+    s
+      .match(
+        /^(\d+)(?:st|nd|rd|th)?\s+ave(?:nue)?\s*(?:and|&|\+)\s*(\d+[a-z]?)(?:st|nd|rd|th)?\s+st(?:reet)?\b/i,
+      )
+      ?.slice(1)
+      .join("/")
+      .toLowerCase();
+  const key = roads(p.title);
+  return (
+    !!key &&
+    sites.some(
+      (v) =>
+        ["visited", "no art"].includes(sharedVisit(v)) &&
+        roads(v.title) === key &&
+        distance(p, v) < 65,
+    )
+  );
+}

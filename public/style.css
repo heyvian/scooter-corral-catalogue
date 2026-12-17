@@ -853,3 +853,30 @@ a,
 #moveForm {
   min-width: 0;
 }
+.cluster.complete {
+  background: var(--green);
+}
+#sharedVisits .card {
+  display: grid;
+  gap: 6px;
+  text-align: left;
+}
+#sharedVisits .card small {
+  color: var(--green);
+}
+#sharedVisits h2 {
+  font-size: 19px;
+}
+.moveAction {
+  background: #e0f6ef;
+  border-color: var(--green);
+  color: #005f58;
+  font-weight: 800;
+  white-space: nowrap;
+}
+#moveFromLog {
+  margin-bottom: 10px;
+}
+#pinChoices button {
+  text-align: left;
+}

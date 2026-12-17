@@ -162,3 +162,33 @@ test("recognition needs adjacent painted panels with visible framing", () => {
   fill(116, 106, 55, 28, [250, 65, 30]);
   assert.ok(detect());
 });
+
+import { walkState, coveredPilot } from "./public/core.js";
+test("shared visits appear without local progress and remain separate from personal walks", () => {
+  const p = { site: "abc", id: "abc", status: "Artwork present" };
+  const progress = {};
+  assert.equal(walkState(p, progress), "visited");
+  assert.equal(walkState(p, progress, true), undefined);
+  assert.deepEqual(progress, {});
+  assert.equal(walkState(p, { abc: "revisit" }), "revisit");
+  assert.equal(walkState({ ...p, status: "Suspected corral" }, {}), undefined);
+  assert.equal(
+    walkState({ ...p, status: "Couldn’t find corral" }, {}),
+    "missed",
+  );
+});
+test("only the generic pilot disappears when a nearby confirmed intersection matches", () => {
+  const lead = { pilot: true, title: "17 Ave + 5 St SW", lat: 51, lon: -114 };
+  const record = {
+    site: "a",
+    lat: 51,
+    lon: -114.0002,
+    status: "Artwork present",
+    title: "17th Ave and 5A Street",
+  };
+  assert.equal(coveredPilot(lead, [record]), false);
+  const other = { ...record, title: "17th Ave and 5th Street" };
+  assert.equal(coveredPilot(lead, [other]), true);
+  assert.equal(coveredPilot(lead, [{ ...other, lat: 51.01 }]), false);
+  assert.equal(coveredPilot({ ...lead, pilot: false }, [other]), false);
+});
