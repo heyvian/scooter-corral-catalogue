@@ -8,12 +8,20 @@ const personal =
 async function reloadShared() {
   catalog = await api("catalogue");
   await refresh();
+  if (view === "log") log();
 }
 let connectedFeeds = null,
   connection,
   refreshVersion = 0,
   expiry;
-import { distance, rank, decode } from "./core.js";
+import {
+  distance,
+  rank,
+  decode,
+  sharedVisit,
+  walkState,
+  coveredPilot,
+} from "./core.js";
 const $ = (id) => document.getElementById(id),
   on = (id, fn) => ($(id).onclick = fn),
   icons = () => lucide.createIcons(),
@@ -55,6 +63,16 @@ function toast(msg) {
 async function api(path, body, key) {
   if (personal && path === "catalogue") {
     const rows = await request("catalogue");
+    catalogueReady = true;
+    if (
+      dialog.open &&
+      $("pinChoices") &&
+      !$("pinChoices").children.length &&
+      rows.length
+    ) {
+      catalog = rows;
+      choosePin();
+    }
     const dates = new Map();
     for (const v of rows) {
       const range = dates.get(v.work) || [v.date, v.date];
@@ -102,6 +120,8 @@ new ResizeObserver(() => map.invalidateSize()).observe($("map"));
 let feeds = [],
   pins = [],
   catalog = [],
+  deviceOnly = false,
+  catalogueReady = false,
   filter = "all",
   central = false,
   priority = false,
@@ -134,7 +154,9 @@ const progress = JSON.parse(
       (!pages && localStorage.progress) ||
       "{}",
   ),
-  visited = (p) => ["visited", "missed", "no art"].includes(progress[p.id]),
+  stateFor = (p) => walkState(p, progress, deviceOnly || !personal),
+  visited = (p) =>
+    ["visited", "missed", "no art", "removed"].includes(stateFor(p)),
   eligible = (p) => !visited(p) && progress[p.id] !== "skip";
 const save = () =>
   (localStorage.corralScoutProgress = JSON.stringify(progress));
@@ -143,7 +165,7 @@ function marker(m, p, click) {
     className: "",
     html:
       '<div class="pin ' +
-      (progress[p.id] === "missed" ? "missed " : visited(p) ? "v " : "") +
+      (stateFor(p) === "missed" ? "missed " : visited(p) ? "v " : "") +
       (p.id === target?.id ? "focus" : "") +
       '"></div>',
     iconSize: [30, 30],
@@ -160,9 +182,10 @@ function marker(m, p, click) {
     .on("click", () => (mode ? place(p) : click()));
 }
 function evidence(p) {
-  if (progress[p.id] === "missed") return "Couldn’t find";
+  if (stateFor(p) === "missed") return "Couldn’t find";
   if (progress[p.id] === "no art") return "No artwork";
   if (progress[p.id] === "visited") return "Visited";
+  if (personal && sharedVisit(p) && visited(p)) return "Visited · " + p.status;
   if (p.status) return p.status === "Suspected corral" ? "Suspected" : p.status;
   if (p.provider) return "Listed";
   if (p.pilot || p.manual || p.lead) return "Suspected";
@@ -190,7 +213,7 @@ function drawStops(items) {
     }
     const label = stops.length + " stops. Zoom in to explore.";
     const icon = L.divIcon({
-      className: "cluster",
+      className: "cluster" + (stops.every(visited) ? " complete" : ""),
       html: String(stops.length),
       iconSize: [34, 34],
     });
@@ -246,7 +269,7 @@ function visible() {
     (p) =>
       filter === "all" ||
       (filter === "missing"
-        ? progress[p.id] === "missed"
+        ? stateFor(p) === "missed"
         : visited(p) === (filter === "done")),
   );
 }
@@ -274,7 +297,7 @@ function render() {
           i +
           '"><span class="badge">' +
           icon(
-            progress[p.id] === "missed"
+            stateFor(p) === "missed"
               ? "circle-help"
               : visited(p)
                 ? "check"
@@ -283,9 +306,7 @@ function render() {
           "</span><span><strong>" +
           title(p) +
           '</strong><span class="muted">' +
-          area(p) +
-          " · " +
-          evidence(p) +
+          [area(p), esc(evidence(p))].filter(Boolean).join(" · ") +
           (["skip", "revisit"].includes(progress[p.id])
             ? " · " + progress[p.id]
             : "") +
@@ -316,7 +337,13 @@ function render() {
           : "Catalogue";
   for (const k of ["all", "new", "done", "missing"])
     $(k).classList.toggle("selected", k === filter);
-  $("filters").classList.toggle("selected", central || priority);
+  $("filters").classList.toggle("selected", central || priority || deviceOnly);
+  if (personal) {
+    $("legend").lastElementChild.lastChild.textContent = deviceOnly
+      ? "My visits"
+      : "Visited";
+    if (!catalogueReady) $("count").textContent = "Shared visits unavailable";
+  }
   icons();
 }
 function fit() {
@@ -373,7 +400,10 @@ async function refresh() {
         central: p.central,
       });
   }
-  pins = pins.filter((p) => !sites.has(p.id));
+  const places = [...sites.values()];
+  pins = pins.filter(
+    (p) => !sites.has(p.id) && (!personal || !coveredPilot(p, places)),
+  );
   pins.push(...sites.values());
   pins.sort((a, b) => a.title.localeCompare(b.title, "en", { numeric: true }));
   if (target?.provider) {
@@ -447,11 +477,19 @@ on("filters", () => {
   show(
     '<h2>Filters</h2><label><span><input type="checkbox" id="central"> Beltline and 17 Ave only</span></label><label><span><input type="checkbox" id="priority"> Find undocumented corrals first</span></label><button class="primary" id="apply">Apply filters</button>',
   );
+  if (personal) {
+    $("apply").insertAdjacentHTML(
+      "beforebegin",
+      '<label><span><input type="checkbox" id="deviceOnly"> Count only my visits on this device</span></label><p>By default, green pins include visits shared by everyone. Revisit puts a stop back on your walk.</p>',
+    );
+    $("deviceOnly").checked = deviceOnly;
+  }
   $("central").checked = central;
   $("priority").checked = priority;
   on("apply", () => {
     central = $("central").checked;
     priority = $("priority").checked;
+    if (personal) deviceOnly = $("deviceOnly").checked;
     dialog.close();
     change();
   });
@@ -621,7 +659,7 @@ async function nearest() {
   if (!items.length) {
     forgetOrigin();
     $("message").textContent =
-      "No unvisited stops left here. Change filters or start a new outing in Field log.";
+      "No unvisited stops left here. Choose Revisit at a stop or change filters.";
     return;
   }
   $("nearest").textContent = "Comparing walks…";
@@ -711,10 +749,12 @@ async function select(p, fallback = false) {
   if (origin) $("directions").style.flexBasis = "100%";
   on("record", () => capture(p));
   if (personal && p.site) {
-    $("record").insertAdjacentHTML(
-      "beforebegin",
-      '<div class="row"><button id="history">View shared visits</button><button id="moveStop">Move pin</button></div>',
-    );
+    $("detail")
+      .querySelector("h2")
+      .insertAdjacentHTML(
+        "afterend",
+        '<div class="row"><button id="history">View shared visits</button><button class="moveAction" id="moveStop">Move pin</button></div>',
+      );
     on("moveStop", () => movePin(p));
     on("history", () => openEntry(p, true));
   }
@@ -1152,14 +1192,26 @@ function tab(id) {
   $("page").hidden = id === "explore";
   if (id === "explore") map.invalidateSize();
   if (id === "gallery") gallery();
-  if (id === "log") log();
+  if (id === "log") {
+    log();
+    if (personal)
+      api("catalogue")
+        .then((rows) => {
+          catalog = rows;
+          if (view === "log") log();
+          refresh();
+        })
+        .catch(() => toast("Could not refresh shared visits"));
+  }
 }
 for (const k of ["explore", "gallery", "log"]) on(k, () => tab(k));
 async function log() {
-  const entries = await db("getAll");
+  let entries = await db("getAll").catch(() => {
+    toast("Device drafts unavailable");
+    return [];
+  });
   if (personal)
-    for (const d of entries)
-      if (catalog.some((v) => v.id === d.id)) d.state = "public";
+    entries = entries.filter((d) => !catalog.some((v) => v.id === d.id));
   if (view !== "log") return;
   $("page").innerHTML =
     '<div class="row"><h1>Field log</h1><button id="admin">Curator review</button></div><p>Private progress on this device. Synced visits await curator review.</p><div class="tools row"><button id="undo">Undo progress</button><button id="reset">New outing</button><button id="retry">Retry sync</button></div><div class="grid">' +
@@ -1230,8 +1282,46 @@ async function log() {
   if (personal) {
     $("retry").hidden = true;
     $("admin").textContent = "Keys & review";
+    $("page")
+      .querySelector("p")
+      .insertAdjacentHTML(
+        "afterend",
+        '<button class="moveAction" id="moveFromLog">Move pin</button>',
+      );
+    on("moveFromLog", choosePin);
     $("page").querySelector("p").textContent =
-      "Published visits appear in Catalogue for everyone. Drafts and outing progress are private to this device.";
+      "Shared visits are visible to everyone. Drafts and personal walk progress stay on this device.";
+    const shared = catalog
+      .filter(sharedVisit)
+      .sort((a, b) => b.date.localeCompare(a.date));
+    const section = document.createElement("section");
+    section.id = "sharedVisits";
+    section.innerHTML =
+      "<h2>Shared visits · " + shared.length + '</h2><div class="grid"></div>';
+    const grid = section.querySelector(".grid");
+    if (!catalogueReady)
+      grid.textContent =
+        "Waiting for the shared catalogue. Check your connection if visits don’t appear.";
+    for (const v of shared) {
+      const button = document.createElement("button");
+      button.className = "card";
+      button.innerHTML =
+        "<strong>" +
+        title(v) +
+        "</strong><span>" +
+        esc(v.date) +
+        " · " +
+        esc(v.status) +
+        "</span><small>" +
+        (v.photos.length
+          ? v.photos.length + (v.photos.length === 1 ? " photo" : " photos")
+          : "No photo attached") +
+        "</small>";
+      button.onclick = () => openEntry(v, true);
+      grid.append(button);
+    }
+    $("page").querySelector(".tools").before(section);
+    section.insertAdjacentHTML("afterend", "<h3>On this device</h3>");
   }
   on(
     "admin",
@@ -1270,6 +1360,24 @@ const photo = (id, desc, small = false) =>
   '" alt="' +
   esc(desc) +
   '">';
+function choosePin() {
+  const sites = [
+    ...new Map([...catalog].reverse().map((v) => [v.site, v])).values(),
+  ].sort((a, b) => a.title.localeCompare(b.title));
+  show(
+    '<h2>Move pin</h2><p>Choose a shared corral. Only the owner can save a change.</p><div id="pinChoices" class="stack"></div>',
+  );
+  for (const v of sites) {
+    const button = document.createElement("button");
+    button.textContent = v.title;
+    button.onclick = () => movePin(v);
+    $("pinChoices").append(button);
+  }
+  if (!sites.length)
+    $("pinChoices").textContent = catalogueReady
+      ? "No shared pins yet."
+      : "Loading shared pins…";
+}
 function movePin(entry) {
   const v = catalog.find((row) => row.site === entry.site) || entry;
   show(
@@ -1405,10 +1513,12 @@ function openEntry(v, site = false) {
   on("sitePhotos", () => imagery(v, show));
   $("report").hidden = personal;
   if (personal) {
-    $("report").insertAdjacentHTML(
-      "beforebegin",
-      '<button id="morePhotos" class="primary">Add photos or visit</button><button id="moveVisit">Move pin · owner</button>',
-    );
+    $("modal")
+      .querySelector("h2")
+      .insertAdjacentHTML(
+        "afterend",
+        '<div class="row"><button id="moveVisit" class="moveAction">Move pin</button><button id="morePhotos" class="primary">Add photos or visit</button></div>',
+      );
     on("moveVisit", () => movePin(v));
     on("morePhotos", () => capture({ ...v, id: v.site }));
     $("report").insertAdjacentHTML(
@@ -1459,6 +1569,11 @@ async function gallery() {
   if (personal) {
     $("contact").hidden = true;
     $("page").querySelector("h1").textContent = "Shared catalogue";
+    $("contact").insertAdjacentHTML(
+      "beforebegin",
+      '<button class="moveAction" id="moveFromCatalogue">Move pin</button>',
+    );
+    on("moveFromCatalogue", choosePin);
   }
   let mapped = false;
   function draw() {
@@ -1536,6 +1651,12 @@ async function gallery() {
 }
 function permalink() {
   const [type, id] = location.hash.slice(1).split("/");
+  if (personal && type === "move") {
+    const v = catalog.find((v) => v.site === id);
+    if (v) movePin(v);
+    else choosePin();
+    return;
+  }
   const v =
     id && catalog.find((v) => (type === "site" ? v.site : v.work) === id);
   if (v) {
@@ -1686,7 +1807,7 @@ async function queue(key) {
 }
 on("help", () => {
   show(
-    '<h2>Corral Scout</h2><p>Explore Calgary’s scooter corrals. Select a pin or find the nearest unvisited stop. Orange marks unvisited stops and green marks your visits.</p><p>A number groups nearby stops. Tap to zoom in. Missed stops stay on the map and are excluded from unvisited walks until you choose Revisit. Tap the crosshair to set a starting point. Routes send coordinates to Valhalla. Use Add corral to document an unmarked location. Private drafts remain in this browser.</p><button id="sources">Data sources</button><button id="contactUs">Corrections and removals</button>',
+    '<h2>Corral Scout</h2><p>Explore Calgary’s scooter corrals. Select a pin or find the nearest unvisited stop. Orange marks unvisited stops. Green includes shared visits by default. Choose Filters to count only visits on this device.</p><p>A number groups nearby stops. Tap to zoom in. Missed stops stay on the map and are excluded from unvisited walks until you choose Revisit. Tap the crosshair to set a starting point. Routes send coordinates to Valhalla. Use Add corral to document an unmarked location. Private drafts remain in this browser.</p><button id="sources">Data sources</button><button id="contactUs">Corrections and removals</button>',
   );
   on("sources", () => $("source").click());
   if (personal) $("contactUs").hidden = true;
@@ -1775,6 +1896,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js");
 api("catalogue")
   .then((rows) => {
     catalog = rows;
+    if (view === "log") log();
     permalink();
   })
   .catch(() => toast("Shared catalogue offline"))
@@ -1790,6 +1912,7 @@ setInterval(() => {
       .then((rows) => {
         if (JSON.stringify(rows) !== JSON.stringify(catalog)) {
           catalog = rows;
+          if (view === "log") log();
           refresh();
           if (
             view === "gallery" &&
