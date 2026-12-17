@@ -1,7 +1,7 @@
-import { imagery } from "./imagery.js";
-import { pilot, route, fieldConnection } from "./pages.js";
+import { imagery } from "./imagery.js?v=1ee567d01a85";
+import { pilot, route, fieldConnection } from "./pages.js?v=ab192605896f";
 const pages = document.documentElement.hasAttribute("data-pages");
-import { root, keyField, request, submit, manage } from "./community.js";
+import { root, keyField, request, submit, manage } from "./community.js?v=bf224b751fb7";
 const field = !pages && new URLSearchParams(location.search).has("field");
 const personal =
   pages || field || location.hostname.endsWith("--preview.chatgpt.site");
@@ -21,7 +21,7 @@ import {
   sharedVisit,
   walkState,
   coveredPilot,
-} from "./core.js";
+} from "./core.js?v=ca049f49c16d";
 const $ = (id) => document.getElementById(id),
   on = (id, fn) => ($(id).onclick = fn),
   icons = () => lucide.createIcons(),
@@ -105,13 +105,69 @@ async function api(path, body, key) {
     );
   return r.json();
 }
+let preferredLayer = "Street";
 function makeMap(id) {
-  const m = L.map(id, { zoomControl: false }).setView([51.043, -114.075], 14);
-  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 20,
-    attribution:
-      '© <a href="https://openstreetmap.org/copyright">OpenStreetMap</a>',
-  }).addTo(m);
+  const m = L.map(id, { zoomControl: false, maxZoom: 21 }).setView(
+    [51.043, -114.075],
+    14,
+  );
+  const layers = {
+    Street: L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxNativeZoom: 19,
+      maxZoom: 21,
+      attribution:
+        '© <a href="https://openstreetmap.org/copyright">OpenStreetMap</a>',
+    }),
+    Satellite: L.tileLayer(
+      "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+      {
+        maxNativeZoom: 19,
+        maxZoom: 21,
+        attribution:
+          '<a href="https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9" target="_blank" rel="noopener">Esri</a>, Vantor, Earthstar Geographics &amp; GIS User Community',
+      },
+    ),
+  };
+  const control = L.control({ position: "topright" });
+  const bar = L.DomUtil.create("div", "baseSwitch");
+  bar.setAttribute("role", "group");
+  bar.setAttribute("aria-label", "Map view");
+  L.DomEvent.disableClickPropagation(bar);
+  L.DomEvent.disableScrollPropagation(bar);
+  control.onAdd = () => bar;
+  control.addTo(m);
+  function choose(name) {
+    for (const [label, layer] of Object.entries(layers)) {
+      if (label !== name && m.hasLayer(layer)) m.removeLayer(layer);
+    }
+    m.getContainer().classList.toggle("satellite", name === "Satellite");
+    for (const b of bar.children)
+      b.setAttribute("aria-pressed", String(b.textContent === name));
+    layers[name].addTo(m);
+  }
+  for (const label of Object.keys(layers)) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.onclick = () => {
+      preferredLayer = label;
+      choose(label);
+    };
+    bar.append(b);
+  }
+  layers.Satellite.on("load", () => {
+    if (!m.hasLayer(layers.Satellite)) return;
+    const tiles = layers.Satellite.getContainer()?.querySelectorAll("img");
+    if (
+      tiles?.length &&
+      Array.from(tiles).every((t) => t.complete && !t.naturalWidth)
+    ) {
+      preferredLayer = "Street";
+      choose("Street");
+      toast("Satellite imagery unavailable. Showing streets.");
+    }
+  });
+  choose(preferredLayer);
   return m;
 }
 const map = makeMap("map"),
@@ -642,6 +698,10 @@ map.on("click", (e) => {
       manual: true,
     });
 });
+if (personal && $("mapMove")) {
+  $("mapMove").hidden = false;
+  on("mapMove", choosePin);
+}
 on("add", () => {
   clearTarget();
   pick("site");
@@ -753,8 +813,9 @@ async function select(p, fallback = false) {
       .querySelector("h2")
       .insertAdjacentHTML(
         "afterend",
-        '<div class="row"><button id="history">View shared visits</button><button class="moveAction" id="moveStop">Move pin</button></div>',
+        '<button class="moveAction" id="moveStop">Move pin</button><button id="history">View shared visits</button>',
       );
+    $("moveStop").insertAdjacentHTML("afterbegin", icon("move"));
     on("moveStop", () => movePin(p));
     on("history", () => openEntry(p, true));
   }
@@ -1031,7 +1092,7 @@ async function capture(p, draft) {
                     $("checks").append(line);
                     try {
                       const g = await (
-                        await import("./scan.js")
+                        await import("./scan.js?v=0a151ca935f4")
                       ).scan(f, canvas);
                       const metres = Math.round(
                         distance(
@@ -1383,7 +1444,7 @@ function movePin(entry) {
   show(
     "<h2>Move pin</h2><strong>" +
       title(v) +
-      '</strong><p>Drag the orange pin or tap the map. This changes the shared location for every visit at this corral.</p><div id="pinEditor" aria-label="Location editor"></div><form id="moveForm"><div class="row"><output id="pinPosition"></output><button type="button" id="resetPin">Reset</button></div>' +
+      '</strong><p>Drag the orange pin or tap the map to update this corral for everyone.</p><div id="pinEditor" aria-label="Location editor"></div><form id="moveForm"><div class="row"><output id="pinPosition"></output><button type="button" id="resetPin">Reset</button></div>' +
       keyField().replace("Submission key", "Owner key") +
       '<span role="status" id="pinStatus"></span><button class="primary" id="savePin" disabled>Save location</button></form>',
   );
@@ -1650,7 +1711,12 @@ async function gallery() {
   }
 }
 function permalink() {
-  const [type, id] = location.hash.slice(1).split("/");
+  const editorPage =
+    pages && location.pathname.endsWith("/move.html") && !location.hash;
+  const [type, id] = editorPage
+    ? ["move", new URLSearchParams(location.search).get("site")]
+    : location.hash.slice(1).split("/");
+  if (editorPage) history.replaceState(null, "", "./?map=11");
   if (personal && type === "move") {
     const v = catalog.find((v) => v.site === id);
     if (v) movePin(v);
@@ -1807,7 +1873,7 @@ async function queue(key) {
 }
 on("help", () => {
   show(
-    '<h2>Corral Scout</h2><p>Explore Calgary’s scooter corrals. Select a pin or find the nearest unvisited stop. Orange marks unvisited stops. Green includes shared visits by default. Choose Filters to count only visits on this device.</p><p>A number groups nearby stops. Tap to zoom in. Missed stops stay on the map and are excluded from unvisited walks until you choose Revisit. Tap the crosshair to set a starting point. Routes send coordinates to Valhalla. Use Add corral to document an unmarked location. Private drafts remain in this browser.</p><button id="sources">Data sources</button><button id="contactUs">Corrections and removals</button>',
+    '<h2>Corral Scout</h2><p>Explore Calgary’s scooter corrals. Select a pin or find the nearest unvisited stop. Orange marks unvisited stops. Green includes shared visits by default. Choose Filters to count only visits on this device.</p><p>A number groups nearby stops. Tap to zoom in. Missed stops stay on the map and are excluded from unvisited walks until you choose Revisit. Choose Satellite for overhead imagery from Esri. Imagery may predate the corrals. Tap the crosshair to set a starting point. Routes send coordinates to Valhalla. Use Add corral to document an unmarked location. Private drafts remain in this browser.</p><button id="sources">Data sources</button><button id="contactUs">Corrections and removals</button>',
   );
   on("sources", () => $("source").click());
   if (personal) $("contactUs").hidden = true;
@@ -1899,7 +1965,14 @@ api("catalogue")
     if (view === "log") log();
     permalink();
   })
-  .catch(() => toast("Shared catalogue offline"))
+  .catch(() => {
+    if (pages && location.pathname.endsWith("/move.html")) {
+      show(
+        '<h2>Move pin</h2><p>The shared locations could not load. Check your connection and try again.</p><button id="retryPins">Try again</button>',
+      );
+      on("retryPins", () => location.reload());
+    } else toast("Shared catalogue offline");
+  })
   .finally(refresh);
 setInterval(() => {
   if (

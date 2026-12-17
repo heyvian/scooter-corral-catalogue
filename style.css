@@ -880,3 +880,113 @@ a,
 #pinChoices button {
   text-align: left;
 }
+#mapMove,
+#moveStop {
+  background: #006b5f;
+  color: white;
+  border: 0;
+  min-height: 44px;
+  font-weight: 800;
+}
+#mapMove {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  box-shadow: 0 2px 10px #092c3c48;
+  padding-inline: 15px;
+}
+#mapMove:hover,
+#moveStop:hover {
+  background: #005549;
+}
+#canvas:has(#pinmode:not([hidden]), #detail:not([hidden])) #mapMove {
+  display: none;
+}
+@media (max-width: 760px) {
+  #mapMove {
+    top: 10px;
+    left: 10px;
+  }
+  dialog:has(#pinEditor) {
+    padding: 16px;
+    max-height: 95dvh;
+  }
+  #modal:has(#pinEditor),
+  #moveForm {
+    gap: 8px;
+  }
+  #modal:has(#pinEditor) h2,
+  #modal:has(#pinEditor) p {
+    margin: 0;
+  }
+  #modal:has(#pinEditor) h2 {
+    padding-right: 50px;
+    min-height: 35px;
+  }
+  #pinEditor {
+    height: clamp(185px, calc(95dvh - 375px), 340px);
+  }
+  #moveForm label {
+    gap: 4px;
+  }
+  #pinStatus {
+    font-size: 13px;
+  }
+}
+.baseSwitch {
+  display: flex;
+  background: white;
+  padding: 3px;
+  border-radius: 12px;
+  box-shadow: 0 2px 10px #092c3c40;
+}
+.baseSwitch button {
+  font:
+    800 12px Manrope,
+    sans-serif;
+  min-height: 38px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 9px;
+}
+.baseSwitch button[aria-pressed="true"] {
+  background: var(--ink);
+  color: white;
+}
+#map .baseSwitch {
+  margin-right: 80px;
+  margin-top: 16px;
+}
+.satellite .leaflet-tile-pane {
+  filter: none;
+}
+#canvas:has(#pinmode:not([hidden])) .baseSwitch {
+  visibility: hidden;
+}
+.satellite .leaflet-control-attribution {
+  font-size: 10px;
+  max-width: 100%;
+  line-height: 1.2;
+}
+@media (max-width: 760px) {
+  #map .baseSwitch {
+    margin-right: 60px;
+    margin-top: 10px;
+  }
+  #canvas:has(#detail:not([hidden])) #map .baseSwitch {
+    margin-top: 32px;
+  }
+  #canvas:has(#detail:not([hidden])) #map .leaflet-control-attribution {
+    max-width: calc(100vw - 55px);
+  }
+}
+@media (max-width: 365px), (min-width: 761px) and (max-width: 860px) {
+  #mapMove {
+    padding-inline: 10px;
+    font-size: 13px;
+    gap: 5px;
+  }
+  .baseSwitch button {
+    padding-inline: 7px;
+  }
+}
