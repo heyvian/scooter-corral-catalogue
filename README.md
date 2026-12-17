@@ -67,3 +67,13 @@ The phone test uses Chromium at /usr/bin/chromium or the CHROMIUM environment pa
 Pages stores visits, photos and the personal catalogue in the current browser only. It does not upload, sync, offer curator access or distribute operator data. Clearing site data removes visits. Other projects hosted on the same GitHub Pages origin share browser storage access. Use the server edition above for private field feeds, moderation and a shared catalogue.
 
 Run `npm ci && npm run build` to produce the static files in `dist/`. Publish only that directory to the root of the gh-pages branch. Run `node verify-pages.js` for a live mobile browser check with Chromium. Pass a deployed URL as its first argument to test a live deployment. Its temporary browser session stores a test observation locally only.
+
+## Personal citywide scouting
+
+On the authenticated server running with FIELD_MODE=private, open `/?field`. The field map fits all current operator candidates on first load. Numbered clusters zoom into individual stops. Listed means an operator supplied a matching station. Tap the map and choose **Save suspected corral** for a lead you want to investigate. Neither label verifies a physical installation.
+
+**Couldn’t find corral** logs a private miss with date and opaque stop reference. The stop remains under **Missed** and is excluded from nearest unvisited walks until you choose **Revisit**. **Record visit** saves your observations, photos and suggested credits in a personal IndexedDB catalogue on this device. Personal field mode never submits to the moderation queue. The standard server view at / still supports reviewed submissions. The personal map and GitHub Pages use separate browser storage. Keep using the same URL and browser for your field catalogue.
+
+On GitHub Pages, **All Calgary** opens the private field app after you enter its Cloud preview URL once. A personal link can also set the destination using the fragment `#field=YOUR-PREVIEW-HOSTNAME`. The preview address is saved locally. Forget the shortcut from Help. No credentials, live pins or private hostnames are part of the Pages build.
+
+With a private server running on port 3000, run `node verify-field.js` for a live mobile test. It checks the displayed totals against both feeds and exercises missed stops, revisits, adding a lead and saving a photograph in an isolated browser profile.

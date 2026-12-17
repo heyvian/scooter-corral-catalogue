@@ -712,3 +712,54 @@ a,
 .photoGrid {
   grid-template-columns: 1fr;
 }
+.cluster {
+  display: grid;
+  place-items: center;
+  background: var(--ink);
+  color: white;
+  font:
+    bold 14px Manrope,
+    sans-serif;
+  border: 2px solid white;
+  border-radius: 50%;
+  box-shadow: 0 2px 6px #132e4255;
+}
+.pin.missed {
+  background: #885609;
+}
+#miss {
+  min-height: 40px;
+  color: #81500a;
+}
+#pilotNote,
+#fieldNote {
+  font-size: 12px;
+  font-weight: 650;
+  margin: 10px 0 0;
+  color: var(--muted);
+}
+#pilotNote {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+}
+#fieldLink {
+  font-size: 12px;
+  padding: 0;
+  min-height: 32px;
+  white-space: nowrap;
+}
+.chips {
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.chips button {
+  padding: 7px 11px;
+}
+@media (max-width: 420px) {
+  .chips button {
+    padding: 6px 8px;
+    font-size: 12px;
+  }
+}

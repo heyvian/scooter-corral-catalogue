@@ -68,6 +68,19 @@ try {
   await p.waitForSelector("#results .card strong");
   assert.equal(await p.textContent("#results strong"), "Local test");
   console.log("Local catalogue persisted");
+  await p.click("#explore");
+  await p.click("#fieldLink");
+  await p.fill("#connect input", "https://example.com");
+  await p.click("#connect button");
+  assert.match(await p.textContent("#invalid"), /preview URL/);
+  const host = "sample--3000--preview.chatgpt.site";
+  await p.route("https://" + host + "/**", (r) =>
+    r.fulfill({ contentType: "text/html", body: "Test field destination" }),
+  );
+  await p.fill("#connect input", "https://" + host + "/");
+  await p.click("#connect button");
+  await p.waitForURL("https://" + host + "/?field");
+  console.log("Field shortcut passed");
 } finally {
   await b.close();
   server.close();
