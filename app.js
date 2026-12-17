@@ -1,10 +1,14 @@
 import { imagery } from "./imagery.js";
 import { pilot, route, fieldConnection } from "./pages.js";
 const pages = document.documentElement.hasAttribute("data-pages");
-// The owner-only field map uses same-origin GBFS and walking APIs, with a
-// personal on-device catalogue. The standard server view retains moderation.
+import { root, keyField, request, submit, manage } from "./community.js";
 const field = !pages && new URLSearchParams(location.search).has("field");
-const personal = pages || field;
+const personal =
+  pages || field || location.hostname.endsWith("--preview.chatgpt.site");
+async function reloadShared() {
+  catalog = await api("catalogue");
+  await refresh();
+}
 let connectedFeeds = null,
   connection,
   refreshVersion = 0,
@@ -49,21 +53,22 @@ function toast(msg) {
   timer = setTimeout(() => ($("toast").hidden = true), 4200);
 }
 async function api(path, body, key) {
-  if (pages || (field && path === "catalogue")) {
+  if (personal && path === "catalogue") {
+    const rows = await request("catalogue");
+    const dates = new Map();
+    for (const v of rows) {
+      const range = dates.get(v.work) || [v.date, v.date];
+      dates.set(v.work, [
+        v.date < range[0] ? v.date : range[0],
+        v.date > range[1] ? v.date : range[1],
+      ]);
+    }
+    for (const v of rows) [v.firstSeen, v.lastSeen] = dates.get(v.work);
+    return rows;
+  }
+  if (pages) {
     if (path === "feeds") return connectedFeeds || [];
     if (path === "walk") return route(body);
-    if (path === "catalogue")
-      return (await db("getAll"))
-        .filter((d) => d.state === "local")
-        .map((d) => ({
-          ...d,
-          site: d.ref,
-          work: d.id,
-          artists: "",
-          firstSeen: d.date,
-          lastSeen: d.date,
-        }))
-        .sort((a, b) => b.date.localeCompare(a.date));
     throw Error("Requires a catalogue server");
   }
   const r = await fetch("/" + path, {
@@ -158,6 +163,7 @@ function evidence(p) {
   if (progress[p.id] === "missed") return "Couldn’t find";
   if (progress[p.id] === "no art") return "No artwork";
   if (progress[p.id] === "visited") return "Visited";
+  if (p.status) return p.status === "Suspected corral" ? "Suspected" : p.status;
   if (p.provider) return "Listed";
   if (p.pilot || p.manual || p.lead) return "Suspected";
   return "Recorded";
@@ -391,7 +397,7 @@ async function refresh() {
 on("source", () =>
   pages && !connectedFeeds
     ? show(
-        '<h2>Location sources</h2><p>Unverified intersections come from <a href="https://data.calgary.ca/d/qr97-4jvx" target="_blank" rel="noopener">City of Calgary Traffic Signals</a> along the <a href="https://newsroom.calgary.ca/city-pilots-e-scooter-corrals-making-sidewalks-more-accessible/" target="_blank" rel="noopener">17 Avenue pilot area</a>. Each pin marks an intersection to explore. Your observations are stored in this browser.</p>',
+        '<h2>Location sources</h2><p>Unverified intersections come from <a href="https://data.calgary.ca/d/qr97-4jvx" target="_blank" rel="noopener">City of Calgary Traffic Signals</a> along the <a href="https://newsroom.calgary.ca/city-pilots-e-scooter-corrals-making-sidewalks-more-accessible/" target="_blank" rel="noopener">17 Avenue pilot area</a>. Each pin marks an intersection to explore. Published observations and photos are shared. Only drafts and personal progress stay on this device.</p>',
       )
     : show(
         "<h2>Data sources</h2><p>Operator pins are candidates. Confirm each corral and its art on site.</p>" +
@@ -641,39 +647,7 @@ function clearTarget() {
   map.invalidateSize();
 }
 function saveLead(p) {
-  show(
-    '<h2>Suspected corral</h2><p>Save a location to check on your next walk. This lead stays in this browser.</p><form id="leadForm">' +
-      input("street", "Street and corner", "", "required maxlength=100") +
-      input("area", "Neighbourhood", "", "maxlength=60") +
-      '<button class="primary">Save for later</button></form>',
-  );
-  $("leadForm").onsubmit = async (e) => {
-    e.preventDefault();
-    const f = e.target;
-    if (!f.street.value.trim()) return;
-    const title = f.street.value.trim(),
-      area = f.area.value.trim();
-    const lead = {
-      id: p.id,
-      title,
-      area,
-      lat: p.lat,
-      lon: p.lon,
-      lead: true,
-      central: /beltline/i.test(area) || /^17 ave/i.test(title),
-    };
-    localStorage.scoutLeads = JSON.stringify([
-      ...JSON.parse(localStorage.scoutLeads || "[]"),
-      lead,
-    ]);
-    dialog.close();
-    clearTarget();
-    filter = "all";
-    central = false;
-    $("search").value = "";
-    await refresh();
-    toast("Saved as suspected · Ready to visit");
-  };
+  capture({ ...p, observation: "Suspected corral" });
 }
 async function missed(p) {
   const btn = $("miss");
@@ -736,10 +710,20 @@ async function select(p, fallback = false) {
   on("imagery", () => imagery(p, show));
   if (origin) $("directions").style.flexBasis = "100%";
   on("record", () => capture(p));
+  if (personal && p.site) {
+    $("record").insertAdjacentHTML(
+      "beforebegin",
+      '<button id="history">View shared visits</button>',
+    );
+    on("history", () => openEntry(p, true));
+  }
   if (personal && p.manual) {
     $("miss").textContent = "Save suspected corral";
     on("miss", () => saveLead(p));
-  } else on("miss", () => missed(p));
+  } else
+    on("miss", () =>
+      personal ? capture({ ...p, observation: statuses[2] }) : missed(p),
+    );
   on("skip", () => progressFor(p, "skip"));
   on("revisit", () => {
     progress[p.id] = "revisit";
@@ -847,7 +831,7 @@ const statuses = [
   "Couldn’t find corral",
   "Removed or relocated",
 ];
-async function compress(file) {
+async function compress(file, inspect) {
   const img = await createImageBitmap(file),
     scale = Math.min(1, 2200 / Math.max(img.width, img.height)),
     canvas = document.createElement("canvas");
@@ -855,6 +839,7 @@ async function compress(file) {
   canvas.height = img.height * scale;
   canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
   img.close();
+  if (inspect) await inspect(canvas);
   return canvas.toDataURL("image/jpeg", 0.86).split(",")[1];
 }
 async function capture(p, draft) {
@@ -862,19 +847,20 @@ async function capture(p, draft) {
     (await db("getAll")).find((x) => x.ref === p.id && x.state === "draft") || {
       id: crypto.randomUUID(),
       ref: p.id,
-      site: p.site || "",
+      site: p.site || (p.lead || p.manual ? p.id : ""),
+      status: p.observation || statuses[0],
       work: p.work || "",
       state: "draft",
       photos: [],
       lat: p.lat,
       lon: p.lon,
-      title: p.site || p.lead ? p.title : "",
+      title: p.site || p.lead || p.pilot ? p.title : "",
       area: p.site || p.lead ? p.area : "",
       date: new Date().toLocaleDateString("sv-SE"),
     };
   show(
     '<h2>Record visit</h2><p>Enter the street and confirm the actual site position from your own observation. Only the site location is published.</p><form id="visit"><label>Observation<select name="status">' +
-      statuses
+      (personal ? [...statuses, "Suspected corral"] : statuses)
         .map(
           (s) =>
             "<option " +
@@ -889,6 +875,11 @@ async function capture(p, draft) {
       'Camera</button><button type="button" id="upload">' +
       icon("images") +
       'Gallery</button></div><input type="file" accept="image/*" capture="environment" hidden id="snap"><input type="file" accept="image/*" multiple hidden id="files"><div id="previews" class="stack"></div>' +
+      (personal
+        ? '<div id="checks" aria-live="polite"></div>' +
+          keyField() +
+          "<details><summary>Optional details &amp; coordinates</summary>"
+        : "") +
       input("description", "Describe the images or panels", d.description) +
       input("title", "Street and corner", d.title, "required") +
       input("area", "Neighbourhood", d.area) +
@@ -904,17 +895,19 @@ async function capture(p, draft) {
       input("date", "Observed on", d.date, 'type="date" required') +
       input("artist", "Artist or signature (for review)", d.artist) +
       input("credit", "Photo credit (blank for anonymous)", d.credit) +
-      input("notes", "Private notes for curator", d.notes) +
-      '<label><span><input required type="checkbox" name="consent"> I confirm this location and have permission to share these photos.</span></label><p id="saveState">Drafts stay on this device.</p><button class="primary" id="submit">Save visit</button></form>',
+      (personal
+        ? '</details><p>By submitting, you confirm the pin and permission to publish. Avoid faces and readable plates. Trusted keys publish immediately.</p><p id="saveState"></p><button class="primary" id="submit">Submit visit</button></form>'
+        : input("notes", "Private notes for curator", d.notes) +
+          '<label><span><input required type="checkbox" name="consent"> I confirm this location and have permission to share these photos.</span></label><p id="saveState">Drafts stay on this device.</p><button class="primary" id="submit">Save visit</button></form>'),
   );
   if (personal) {
-    $("visit").artist.parentElement.firstChild.textContent =
-      "Artist or signature (optional)";
     $("modal").querySelector("p").textContent =
-      "Confirm the location. Photos and notes stay in this browser.";
-    $("visit").consent.parentElement.lastChild.textContent =
-      " I confirm this observation.";
-    $("visit").notes.parentElement.firstChild.textContent = "Private notes";
+      "Add up to six photos or just report what you found. We check photo GPS against this pin and look for artist QR codes.";
+    $("visit").elements.title.required = false;
+    $("visit").elements.title.parentElement.firstChild.textContent =
+      "Street or title (optional)";
+    $("visit").elements.artist.parentElement.firstChild.textContent =
+      "Artist (unverified)";
   }
   editing = d.id;
   dialog.addEventListener(
@@ -925,11 +918,19 @@ async function capture(p, draft) {
     { once: true },
   );
   const form = $("visit");
+  if (personal && p.provider && !p.site) {
+    form
+      .querySelector("details")
+      .insertAdjacentHTML(
+        "beforebegin",
+        '<label><span><input type="checkbox" required> I checked this location on site.</span></label>',
+      );
+  }
   async function persist() {
     Object.assign(d, Object.fromEntries(new FormData(form)), {
       lat: +form.lat.value,
       lon: +form.lon.value,
-      consent: form.consent.checked,
+      consent: personal || form.consent.checked,
     });
     try {
       await db("put", d);
@@ -940,7 +941,7 @@ async function capture(p, draft) {
   }
   form.oninput = persist;
   function previews() {
-    form.description.required = !!d.photos.length;
+    form.description.required = !personal && !!d.photos.length;
     $("previews").innerHTML = d.photos
       .map(
         (x, i) =>
@@ -959,6 +960,7 @@ async function capture(p, draft) {
         (btn, i) =>
           (btn.onclick = () => {
             d.photos.splice(i, 1);
+            if (personal) $("checks").children[i]?.remove();
             previews();
             persist();
           }),
@@ -978,7 +980,61 @@ async function capture(p, draft) {
             $("saveState").textContent = "Six photos per visit";
             break;
           }
-          d.photos.push(await compress(f));
+          $("saveState").textContent = "Checking photo…";
+          d.photos.push(
+            await compress(
+              f,
+              personal
+                ? async (canvas) => {
+                    const line = document.createElement("p");
+                    $("checks").append(line);
+                    try {
+                      const g = await (
+                        await import("./scan.js")
+                      ).scan(f, canvas);
+                      const metres = Math.round(
+                        distance(
+                          { lat: +form.lat.value, lon: +form.lon.value },
+                          g,
+                        ),
+                      );
+                      line.textContent =
+                        (!Number.isFinite(metres)
+                          ? "No GPS · using pin"
+                          : !within(g)
+                            ? "Outside Calgary · check pin"
+                            : (metres > 35 ? "Check location · " : "") +
+                              metres +
+                              " m from pin") +
+                        (g.artist
+                          ? " · QR artist suggestion: " + g.artist
+                          : g.qr
+                            ? " · QR found, artist unknown"
+                            : " · No readable QR");
+                      if (g.artist && !form.artist.value) {
+                        form.artist.value = g.artist;
+                        form.querySelector("details").open = true;
+                      }
+                      if (within(g)) {
+                        const use = document.createElement("button");
+                        use.type = "button";
+                        use.textContent = "Use photo GPS";
+                        use.onclick = () => {
+                          form.lat.value = g.lat.toFixed(6);
+                          form.lon.value = g.lon.toFixed(6);
+                          form.querySelector("details").open = true;
+                          use.textContent = "Photo GPS selected";
+                          persist();
+                        };
+                        line.append(use);
+                      }
+                    } catch {
+                      line.textContent = "Photo scan unavailable · using pin";
+                    }
+                  }
+                : null,
+            ),
+          );
           previews();
           await persist();
         }
@@ -996,7 +1052,48 @@ async function capture(p, draft) {
     if (!within(d))
       return ($("saveState").textContent = "Check Calgary coordinates");
     $("submit").disabled = true;
-    d.state = personal ? "local" : "pending";
+    if (personal) {
+      $("saveState").textContent = "Sending to shared catalogue…";
+      const key = $("accessKey").value;
+      const fields = [...form.elements];
+      fields.forEach((x) => (x.disabled = true));
+      let result;
+      try {
+        result = await submit(d, key);
+      } catch (err) {
+        fields.forEach((x) => (x.disabled = false));
+        $("saveState").textContent = err.message;
+        return;
+      }
+      d.state = result.state;
+      await db("put", { ...d, photos: d.legacy ? d.photos : [] }).catch(
+        () => {},
+      );
+      editing = null;
+      dialog.close();
+      tab("explore");
+      if (d.status !== "Suspected corral")
+        progressFor(
+          p,
+          d.status === statuses[2]
+            ? "missed"
+            : d.status === statuses[1]
+              ? "no art"
+              : "visited",
+        );
+      toast(
+        result.state === "public"
+          ? "Published to the shared catalogue"
+          : result.state === "review"
+            ? "Submitted · awaiting owner review"
+            : "Submission hidden by owner",
+      );
+      reloadShared().catch(() =>
+        toast("Submitted · refresh to see the catalogue"),
+      );
+      return;
+    }
+    d.state = "pending";
     try {
       await db("put", d);
     } catch {
@@ -1006,10 +1103,7 @@ async function capture(p, draft) {
     }
     editing = null;
     dialog.close();
-    if (personal) {
-      catalog = await api("catalogue");
-      await refresh();
-    }
+
     tab("explore");
     progressFor(
       p,
@@ -1062,6 +1156,9 @@ function tab(id) {
 for (const k of ["explore", "gallery", "log"]) on(k, () => tab(k));
 async function log() {
   const entries = await db("getAll");
+  if (personal)
+    for (const d of entries)
+      if (catalog.some((v) => v.id === d.id)) d.state = "public";
   if (view !== "log") return;
   $("page").innerHTML =
     '<div class="row"><h1>Field log</h1><button id="admin">Curator review</button></div><p>Private progress on this device. Synced visits await curator review.</p><div class="tools row"><button id="undo">Undo progress</button><button id="reset">New outing</button><button id="retry">Retry sync</button></div><div class="grid">' +
@@ -1079,10 +1176,20 @@ async function log() {
           " · " +
           esc(d.status) +
           " · " +
-          d.state +
+          (d.state === "public"
+            ? "Published"
+            : d.state === "review"
+              ? "Submitted for review"
+              : d.state === "local"
+                ? "Saved on this device"
+                : esc(d.state)) +
           "</p>" +
-          (["draft", "failed"].includes(d.state)
-            ? '<button data-d="' + i + '">Resume</button>'
+          (["draft", "failed", "local", "pending"].includes(d.state)
+            ? '<button data-d="' +
+              i +
+              '">' +
+              (d.state === "local" ? "Share saved visit" : "Resume") +
+              "</button>"
             : "") +
           "</div>",
       )
@@ -1106,7 +1213,10 @@ async function log() {
     (b) =>
       (b.onclick = () => {
         const d = entries[b.dataset.d];
-        capture({ id: d.ref }, { ...d, state: "draft" });
+        capture(
+          { id: d.ref },
+          { ...d, legacy: d.legacy || d.state === "local", state: "draft" },
+        );
       }),
   );
   document.querySelectorAll("[data-ref]").forEach(
@@ -1117,11 +1227,17 @@ async function log() {
       }),
   );
   if (personal) {
-    $("admin").hidden = $("retry").hidden = true;
+    $("retry").hidden = true;
+    $("admin").textContent = "Keys & review";
     $("page").querySelector("p").textContent =
-      "Visits and photos are saved only in this browser. View them in Catalogue.";
+      "Published visits appear in Catalogue for everyone. Drafts and outing progress are private to this device.";
   }
-  on("admin", login);
+  on(
+    "admin",
+    personal
+      ? () => manage({ show, esc, $, toast, refresh: reloadShared })
+      : login,
+  );
   on("retry", () => {
     sync();
     toast(navigator.onLine ? "Checking uploads" : "Offline");
@@ -1147,7 +1263,7 @@ async function log() {
 }
 const photo = (id, desc, small = false) =>
   '<img loading="lazy" src="' +
-  (personal ? "data:image/jpeg;base64," : "/photo/") +
+  (personal ? root + "photo/" : "/photo/") +
   id +
   (!personal && small ? "?small=1" : "") +
   '" alt="' +
@@ -1202,6 +1318,29 @@ function openEntry(v, site = false) {
   );
   on("sitePhotos", () => imagery(v, show));
   $("report").hidden = personal;
+  if (personal) {
+    $("report").insertAdjacentHTML(
+      "beforebegin",
+      '<button id="morePhotos" class="primary">Add photos or visit</button>',
+    );
+    on("morePhotos", () => capture({ ...v, id: v.site }));
+    $("report").insertAdjacentHTML(
+      "beforebegin",
+      '<button id="hideVisit">Hide visit · owner</button>',
+    );
+    on("hideVisit", async () => {
+      const key = prompt("Owner key to hide this visit and its photos");
+      if (!key) return;
+      try {
+        await request("moderate", { id: v.id, publish: false }, key.trim());
+        dialog.close();
+        await reloadShared();
+        tab("gallery");
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+  }
   on("report", () => report(v.work));
 }
 function report(work = "") {
@@ -1224,7 +1363,7 @@ async function gallery() {
     '<div class="row"><h1>Art catalogue</h1><button id="switch">Map view</button></div><div class="tools"><input type="search" id="query" placeholder="Artist, street, neighbourhood or description"></div><div class="row"><label><span><input type="checkbox" id="unknown"> Unknown artist</span></label><label>Seen on<input type="date" id="date"></label><button id="contact">Contact curator</button></div><div id="results"></div>';
   if (personal) {
     $("contact").hidden = true;
-    $("page").querySelector("h1").textContent = "My catalogue";
+    $("page").querySelector("h1").textContent = "Shared catalogue";
   }
   let mapped = false;
   function draw() {
@@ -1247,11 +1386,11 @@ async function gallery() {
       ? '<div class="card"><h3>' +
         (!catalog.length
           ? personal
-            ? "No saved visits yet"
+            ? "No shared visits yet"
             : "No approved observations yet"
           : "No matches") +
         (personal
-          ? "</h3><p>Record a visit from the map to add photos on this device.</p></div>"
+          ? "</h3><p>Record a visit from the map to share photos.</p></div>"
           : "</h3><p>Reviewed photographs and site histories appear here.</p></div>")
       : mapped
         ? '<div id="artmap"></div>'
@@ -1483,7 +1622,7 @@ if (pages) {
   $("search").placeholder = "Search locations";
   $("nearest").insertAdjacentHTML(
     "afterend",
-    '<div id="pilotNote">17 Ave pilot · Suspected only <button class="link" id="fieldLink">All Calgary →</button></div>',
+    '<div id="pilotNote">Community + pilot pins <button class="link" id="fieldLink">Live listings →</button></div>',
   );
 }
 if (pages) {
@@ -1512,8 +1651,8 @@ if (pages) {
     $("pilotNote").firstChild.textContent = next
       ? next.reduce((n, f) => n + f.pins.length, 0) +
         " citywide listings · Private"
-      : "17 Ave pilot · Suspected only";
-    $("fieldLink").textContent = next ? "Disconnect" : "All Calgary →";
+      : "Community + pilot pins";
+    $("fieldLink").textContent = next ? "Disconnect" : "Live listings →";
     await refresh();
     if (changed) fit();
   }, toast);
@@ -1523,7 +1662,7 @@ if (pages) {
     const host = localStorage.scoutFieldHost;
     if (validHost(host)) return connection.open(host);
     show(
-      '<h2>All Calgary</h2><p>The public map shows suspected pilot intersections. Live citywide listings require access to your private field map. Visits stay in the browser where you record them.</p><form id="connect"><label>Private map URL<input required name="url" type="url" placeholder="https://…--3000--preview.chatgpt.site/"></label><p id="invalid"></p><button class="primary">Connect field map</button></form>',
+      '<h2>All Calgary</h2><p>The public map shows suspected pilot intersections. Live citywide listings require access to your private field map. Published visits are shared with everyone.</p><form id="connect"><label>Private map URL<input required name="url" type="url" placeholder="https://…--3000--preview.chatgpt.site/"></label><p id="invalid"></p><button class="primary">Connect field map</button></form>',
     );
     $("connect").onsubmit = (e) => {
       e.preventDefault();
@@ -1543,7 +1682,7 @@ api("catalogue")
     catalog = rows;
     permalink();
   })
-  .catch(() => {})
+  .catch(() => toast("Shared catalogue offline"))
   .finally(refresh);
 setInterval(() => {
   if (
@@ -1551,13 +1690,32 @@ setInterval(() => {
     feeds.some((f) => f.updated * 1000 < Date.now() - 540000)
   )
     connectedFeeds ? connection.request() : refresh();
+  if (personal && !document.hidden)
+    api("catalogue")
+      .then((rows) => {
+        if (JSON.stringify(rows) !== JSON.stringify(catalog)) {
+          catalog = rows;
+          refresh();
+          if (
+            view === "gallery" &&
+            !dialog.open &&
+            !$("query")?.value &&
+            !$("date")?.value &&
+            !$("unknown")?.checked &&
+            !$("artmap")
+          )
+            gallery();
+        }
+      })
+      .catch(() => {});
   sync();
 }, 55000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && connectedFeeds) connection.request();
 });
 window.addEventListener("online", () => {
-  refresh();
+  if (personal) reloadShared().catch(refresh);
+  else refresh();
   sync();
 });
 window.addEventListener("offline", render);
