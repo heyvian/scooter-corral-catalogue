@@ -1,5 +1,5 @@
 import { imagery } from "./imagery.js";
-import { pilot, route, fieldConnection } from "./pages.js";
+import { pilot, route } from "./pages.js";
 const pages = document.documentElement.hasAttribute("data-pages");
 import { root, keyField, request, submit, manage } from "./community.js";
 const field = !pages && new URLSearchParams(location.search).has("field");
@@ -10,10 +10,7 @@ async function reloadShared() {
   await refresh();
   if (view === "log") log();
 }
-let connectedFeeds = null,
-  connection,
-  refreshVersion = 0,
-  expiry;
+let refreshVersion = 0;
 import {
   distance,
   rank,
@@ -86,7 +83,7 @@ async function api(path, body, key) {
     return rows;
   }
   if (pages) {
-    if (path === "feeds") return connectedFeeds || [];
+    if (path === "feeds") return request("listings");
     if (path === "walk") return route(body);
     throw Error("Requires a catalogue server");
   }
@@ -414,7 +411,8 @@ function render() {
     $("legend").lastElementChild.lastChild.textContent = deviceOnly
       ? "My visits"
       : "Visited";
-    if (!catalogueReady) $("count").textContent = "Shared visits unavailable";
+    if (!catalogueReady && !items.length)
+      $("count").textContent = "Shared visits unavailable";
   }
   icons();
 }
@@ -426,8 +424,11 @@ function fit() {
 async function refresh() {
   const version = ++refreshVersion;
   try {
-    feeds = await api("feeds");
+    const next = await api("feeds");
+    if (version !== refreshVersion) return;
+    feeds = next;
   } catch {
+    if (version !== refreshVersion) return;
     feeds = feeds.map((f) => ({ ...f, error: "Offline" }));
   }
   feeds.forEach((f) => {
@@ -439,7 +440,16 @@ async function refresh() {
       if (p.station_id) p.id = await stopKey(p);
     }),
   );
-  if (pages && !connectedFeeds) {
+  if (pages) {
+    $("pilotNote").firstChild.textContent = live.length
+      ? live.length +
+        " operator listings · " +
+        (feeds.some((f) => f.error || f.stale) ? "Check feeds" : "Calgary")
+      : "No live pins · community + pilot";
+    $("fieldLink").hidden =
+      live.length > 0 && !feeds.some((f) => f.error || f.stale);
+  }
+  if (pages && !live.length) {
     try {
       live.push(...(await pilot()));
     } catch {
@@ -451,7 +461,13 @@ async function refresh() {
     const leads = JSON.parse(localStorage.scoutLeads || "[]");
     live.push(...leads);
   }
-  const initial = !pins.length && !target && !origin;
+  const initial =
+    (!pins.length ||
+      (pages &&
+        live.some((p) => p.provider) &&
+        !pins.some((p) => p.provider))) &&
+    !target &&
+    !origin;
   pins = [...live];
   const sites = new Map();
   for (const v of catalog)
@@ -497,7 +513,7 @@ async function refresh() {
   }
 }
 on("source", () =>
-  pages && !connectedFeeds
+  pages && !feeds.length
     ? show(
         '<h2>Location sources</h2><p>Unverified intersections come from <a href="https://data.calgary.ca/d/qr97-4jvx" target="_blank" rel="noopener">City of Calgary Traffic Signals</a> along the <a href="https://newsroom.calgary.ca/city-pilots-e-scooter-corrals-making-sidewalks-more-accessible/" target="_blank" rel="noopener">17 Avenue pilot area</a>. Each pin marks an intersection to explore. Published observations and photos are shared. Only drafts and personal progress stay on this device.</p>',
       )
@@ -976,7 +992,7 @@ async function capture(p, draft) {
     (await db("getAll")).find((x) => x.ref === p.id && x.state === "draft") || {
       id: crypto.randomUUID(),
       ref: p.id,
-      site: p.site || (p.lead || p.manual ? p.id : ""),
+      site: p.site || (p.lead || p.manual || p.provider || p.pilot ? p.id : ""),
       status: p.observation || statuses[0],
       work: p.work || "",
       state: "draft",
@@ -1025,7 +1041,7 @@ async function capture(p, draft) {
       input("artist", "Artist or signature (for review)", d.artist) +
       input("credit", "Photo credit (blank for anonymous)", d.credit) +
       (personal
-        ? '</details><p>By submitting, you confirm the pin and permission to publish. Avoid faces and readable plates. Trusted keys publish immediately.</p><p id="saveState"></p><button class="primary" id="submit">Submit visit</button></form>'
+        ? '</details><p>Photo submissions need a key. Reports without photos go to review. Confirm the pin and permission to publish. Avoid faces and readable plates. Trusted keys publish immediately.</p><p id="saveState"></p><button class="primary" id="submit">Submit visit</button></form>'
         : input("notes", "Private notes for curator", d.notes) +
           '<label><span><input required type="checkbox" name="consent"> I confirm this location and have permission to share these photos.</span></label><p id="saveState">Drafts stay on this device.</p><button class="primary" id="submit">Save visit</button></form>'),
   );
@@ -1070,6 +1086,13 @@ async function capture(p, draft) {
   }
   form.oninput = persist;
   function previews() {
+    if (personal) {
+      $("accessKey").required = !!d.photos.length;
+      $("accessKey").parentElement.hidden = !d.photos.length;
+      $("submit").textContent = d.photos.length
+        ? "Submit visit"
+        : "Submit report for review";
+    }
     form.description.required = !personal && !!d.photos.length;
     $("previews").innerHTML = d.photos
       .map(
@@ -1219,7 +1242,7 @@ async function capture(p, draft) {
     $("submit").disabled = true;
     if (personal) {
       $("saveState").textContent = "Sending to shared catalogue…";
-      const key = $("accessKey").value;
+      const key = d.photos.length ? $("accessKey").value : "";
       const fields = [...form.elements];
       fields.forEach((x) => (x.disabled = true));
       let result;
@@ -1949,17 +1972,6 @@ on("help", () => {
   );
   on("sources", () => $("source").click());
   if (personal) $("contactUs").hidden = true;
-  if (pages && localStorage.scoutFieldHost) {
-    $("modal").insertAdjacentHTML(
-      "beforeend",
-      '<button id="forgetField">Forget private map link</button>',
-    );
-    on("forgetField", () => {
-      connection.disconnect();
-      delete localStorage.scoutFieldHost;
-      dialog.close();
-    });
-  }
   on("contactUs", () => report());
 });
 icons();
@@ -1976,58 +1988,11 @@ if (pages) {
   $("search").placeholder = "Search locations";
   $("nearest").insertAdjacentHTML(
     "afterend",
-    '<div id="pilotNote">Community + pilot pins <button class="link" id="fieldLink">Live listings →</button></div>',
+    '<div id="pilotNote">Checking Calgary listings… <button hidden class="link" id="fieldLink">Retry</button></div>',
   );
-}
-if (pages) {
-  connection = fieldConnection(async (next) => {
-    clearTimeout(expiry);
-    const changed = !!next !== !!connectedFeeds;
-    connectedFeeds = next;
-    if (next) {
-      const expires = Math.min(
-        ...next
-          .filter((f) => f.pins.length)
-          .map((f) => f.updated * 1000 + 599000),
-      );
-      expiry = setTimeout(
-        () => connection.disconnect(),
-        Math.max(0, Math.min(599000, expires - Date.now())),
-      );
-    }
-    if (changed) {
-      clearTarget();
-      ordered = null;
-      filter = "all";
-      central = false;
-      $("search").value = "";
-    }
-    $("pilotNote").firstChild.textContent = next
-      ? next.reduce((n, f) => n + f.pins.length, 0) +
-        " citywide listings · Private"
-      : "Community + pilot pins";
-    $("fieldLink").textContent = next ? "Disconnect" : "Live listings →";
+  on("fieldLink", async () => {
     await refresh();
-    if (changed) fit();
-  }, toast);
-  const { validHost } = connection;
-  on("fieldLink", () => {
-    if (connectedFeeds) return connection.disconnect();
-    const host = localStorage.scoutFieldHost;
-    if (validHost(host)) return connection.open(host);
-    show(
-      '<h2>All Calgary</h2><p>The public map shows suspected pilot intersections. Live citywide listings require access to your private field map. Published visits are shared with everyone.</p><form id="connect"><label>Private map URL<input required name="url" type="url" placeholder="https://…--3000--preview.chatgpt.site/"></label><p id="invalid"></p><button class="primary">Connect field map</button></form>',
-    );
-    $("connect").onsubmit = (e) => {
-      e.preventDefault();
-      const url = new URL(e.target.url.value);
-      if (url.protocol !== "https:" || !validHost(url.hostname))
-        return ($("invalid").textContent =
-          "Enter a private Cloud preview URL for port 3000.");
-      localStorage.scoutFieldHost = url.hostname;
-      dialog.close();
-      connection.open(url.hostname);
-    };
+    fit();
   });
 }
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js");
@@ -2051,7 +2016,7 @@ setInterval(() => {
     !document.hidden ||
     feeds.some((f) => f.updated * 1000 < Date.now() - 540000)
   )
-    connectedFeeds ? connection.request() : refresh();
+    refresh();
   if (personal && !document.hidden)
     api("catalogue")
       .then((rows) => {
@@ -2074,7 +2039,7 @@ setInterval(() => {
   sync();
 }, 55000);
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && connectedFeeds) connection.request();
+  if (!document.hidden && pages) refresh();
 });
 window.addEventListener("online", () => {
   if (personal) reloadShared().catch(refresh);
