@@ -1,0 +1,1281 @@
+import { imagery } from "./imagery.js";
+import { pilot, route } from "./pages.js";
+const pages = document.documentElement.hasAttribute("data-pages");
+import { distance, rank, decode } from "./core.js";
+const $ = (id) => document.getElementById(id),
+  on = (id, fn) => ($(id).onclick = fn),
+  icons = () => lucide.createIcons(),
+  icon = (name) => '<i data-lucide="' + name + '"></i>',
+  esc = (x) =>
+    String(x ?? "")
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;"),
+  coord = (p) => [p.lat, p.lon],
+  title = (p) => esc(p.title),
+  area = (p) =>
+    esc(
+      [p.area?.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()), p.corner]
+        .filter(Boolean)
+        .join(" · "),
+    ),
+  dist = (n) =>
+    n < 1000 ? Math.round(n) + " m" : (n / 1000).toFixed(1) + " km";
+const dialog = document.querySelector("dialog");
+function show(html) {
+  $("modal").innerHTML = html;
+  dialog.showModal();
+  icons();
+  dialog.scrollTop = 0;
+}
+on("close", () => {
+  if ($("gps")) stopGPS();
+  dialog.close();
+});
+let timer;
+function toast(msg) {
+  clearTimeout(timer);
+  $("toast").textContent = msg;
+  $("toast").hidden = false;
+  timer = setTimeout(() => ($("toast").hidden = true), 4200);
+}
+async function api(path, body, key) {
+  if (pages) {
+    if (path === "feeds") return [];
+    if (path === "walk") return route(body);
+    if (path === "catalogue")
+      return (await db("getAll"))
+        .filter((d) => d.state === "local")
+        .map((d) => ({
+          ...d,
+          site: d.ref,
+          work: d.id,
+          artists: "",
+          firstSeen: d.date,
+          lastSeen: d.date,
+        }))
+        .sort((a, b) => b.date.localeCompare(a.date));
+    throw Error("Requires a catalogue server");
+  }
+  const r = await fetch("/" + path, {
+    method: body ? "POST" : "GET",
+    headers: {
+      "Content-Type": "application/json",
+      ...(key ? { Authorization: "Bearer " + key } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok)
+    throw Error(
+      r.status === 401
+        ? "Check curator key"
+        : "Request failed (" + r.status + ")",
+    );
+  return r.json();
+}
+function makeMap(id) {
+  const m = L.map(id, { zoomControl: false }).setView([51.043, -114.075], 14);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 20,
+    attribution:
+      '© <a href="https://openstreetmap.org/copyright">OpenStreetMap</a>',
+  }).addTo(m);
+  return m;
+}
+const map = makeMap("map"),
+  layer = L.layerGroup().addTo(map);
+new ResizeObserver(() => map.invalidateSize()).observe($("map"));
+let feeds = [],
+  pins = [],
+  catalog = [],
+  filter = "all",
+  central = false,
+  priority = false,
+  target,
+  origin,
+  gps,
+  line,
+  here,
+  ordered,
+  mode,
+  seq = 0,
+  view = "explore",
+  lastRoute,
+  steps = [],
+  path = [],
+  stepIndex = 0;
+// Keep only opaque stop keys in private progress. Never save a GPS trail.
+async function stopKey(p) {
+  if (!crypto.subtle) return p.id;
+  const hash = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(p.provider + ":" + p.station_id),
+  );
+  return Array.from(new Uint8Array(hash), (x) =>
+    x.toString(16).padStart(2, "0"),
+  ).join("");
+}
+const progress = JSON.parse(
+    localStorage.corralScoutProgress ||
+      (!pages && localStorage.progress) ||
+      "{}",
+  ),
+  visited = (p) => progress[p.id] === "visited",
+  eligible = (p) => !visited(p) && progress[p.id] !== "skip";
+const save = () =>
+  (localStorage.corralScoutProgress = JSON.stringify(progress));
+function marker(m, p, click) {
+  const pin = L.divIcon({
+    className: "",
+    html:
+      '<div class="pin ' +
+      (visited(p) ? "v " : "") +
+      (p.id === target?.id ? "focus" : "") +
+      '"></div>',
+    iconSize: [30, 30],
+    iconAnchor: [15, 34],
+  });
+  L.marker(coord(p), {
+    icon: pin,
+    title: p.title,
+    alt: p.title,
+    riseOnHover: true,
+    zIndexOffset: target?.id === p.id ? 1000 : 0,
+  })
+    .addTo(m)
+    .on("click", () => (mode ? place(p) : click()));
+}
+function filtered() {
+  return pins.filter(
+    (p) =>
+      (!central || p.central) &&
+      [p.title, p.area, p.corner]
+        .join(" ")
+        .toLowerCase()
+        .includes($("search").value.trim().toLowerCase()),
+  );
+}
+function visible() {
+  return filtered().filter(
+    (p) => filter === "all" || visited(p) === (filter === "done"),
+  );
+}
+function render() {
+  let items = visible();
+  if (ordered)
+    items.sort(
+      (a, b) =>
+        (ordered.findIndex((p) => p.id === a.id) + 1 || Infinity) -
+        (ordered.findIndex((p) => p.id === b.id) + 1 || Infinity),
+    );
+  layer.clearLayers();
+  $("count").textContent =
+    items.length +
+    (pages ? " location" : " corral") +
+    (items.length === 1 ? "" : "s");
+  $("list").innerHTML =
+    items
+      .map((p, i) => {
+        marker(layer, p, () => select(p));
+        const d = ordered?.find((x) => x.id === p.id);
+        return (
+          '<button class="stop ' +
+          (visited(p) ? "visited" : "") +
+          '" data-i="' +
+          i +
+          '"><span class="badge">' +
+          icon(visited(p) ? "check" : "map-pin") +
+          "</span><span><strong>" +
+          title(p) +
+          '</strong><span class="muted">' +
+          area(p) +
+          (progress[p.id] ? " · " + progress[p.id] : "") +
+          (d
+            ? " · " +
+              dist(d.metres ?? d.line) +
+              (d.metres == null ? " direct" : " walk")
+            : "") +
+          "</span></span>" +
+          icon("chevron-right") +
+          "</button>"
+        );
+      })
+      .join("") || "<p>No matching stops. Adjust filters or add a corral.</p>";
+  $("list")
+    .querySelectorAll("button")
+    .forEach((btn) => (btn.onclick = () => select(items[btn.dataset.i])));
+  const warn = !navigator.onLine || feeds.some((f) => f.error || f.stale);
+  $("source").classList.toggle("warn", warn);
+  $("source").textContent = !navigator.onLine
+    ? "Offline"
+    : warn
+      ? "Check feeds"
+      : feeds.length
+        ? feeds.map((f) => f.provider).join(" + ") + " · Live"
+        : pages
+          ? "City data"
+          : "Catalogue";
+  for (const k of ["all", "new", "done"])
+    $(k).classList.toggle("selected", k === filter);
+  $("filters").classList.toggle("selected", central || priority);
+  icons();
+}
+function fit() {
+  const points = visible();
+  if (points.length)
+    map.fitBounds(points.map(coord), { padding: [40, 45], maxZoom: 16 });
+}
+async function refresh() {
+  try {
+    feeds = await api("feeds");
+  } catch {
+    feeds = feeds.map((f) => ({ ...f, error: "Offline" }));
+  }
+  feeds.forEach((f) => {
+    if (f.updated * 1000 < Date.now() - 600000) f.pins = [];
+  });
+  const live = feeds.flatMap((f) => f.pins);
+  await Promise.all(
+    live.map(async (p) => {
+      if (p.station_id) p.id = await stopKey(p);
+    }),
+  );
+  if (pages) {
+    try {
+      live.push(...(await pilot()));
+    } catch {
+      $("pilotNote").textContent =
+        "City locations unavailable. Tap the map to search any spot.";
+    }
+  }
+  const initial = pages && !pins.length && !target && !origin;
+  pins = live;
+  const sites = new Map();
+  for (const v of catalog)
+    if (!sites.has(v.site))
+      sites.set(v.site, {
+        ...v,
+        id: v.site,
+        central: /beltline/i.test(v.area) || /^17 ave/i.test(v.title),
+      });
+  pins = pins.filter((p) => !sites.has(p.id));
+  pins.push(...sites.values());
+  pins.sort((a, b) => a.title.localeCompare(b.title, "en", { numeric: true }));
+  if (target?.provider) {
+    const latest = pins.find((p) => p.id === target.id);
+    if (!latest) clearTarget();
+    else if (distance(target, latest) > 20)
+      toast("Operator pin moved. Check the position before recording.");
+    else target = latest;
+  }
+  if (ordered) ordered = ordered.filter((o) => pins.some((p) => p.id === o.id));
+  render();
+  if (initial && pins.length) fit();
+}
+on("source", () =>
+  pages
+    ? show(
+        '<h2>Location sources</h2><p>Unverified intersections come from <a href="https://data.calgary.ca/d/qr97-4jvx" target="_blank" rel="noopener">City of Calgary Traffic Signals</a> along the <a href="https://newsroom.calgary.ca/city-pilots-e-scooter-corrals-making-sidewalks-more-accessible/" target="_blank" rel="noopener">17 Avenue pilot area</a>. Each pin marks an intersection to explore. Your observations are stored in this browser.</p>',
+      )
+    : show(
+        "<h2>Data sources</h2><p>Operator pins are candidates. Confirm each corral and its art on site.</p>" +
+          feeds
+            .map(
+              (f) =>
+                "<strong>" +
+                f.provider +
+                " · " +
+                f.pins.length +
+                " candidates</strong><p>" +
+                esc(f.error || "") +
+                (f.stale ? " Stale · " : "") +
+                (f.updated
+                  ? "Updated " +
+                    new Date(f.updated * 1000).toLocaleString() +
+                    " · " +
+                    f.flagged +
+                    " flagged"
+                  : "") +
+                "</p>",
+            )
+            .join("") +
+          "<p>Independent observations are reviewed before publication. Walking routes use Valhalla and OpenStreetMap.</p>",
+      ),
+);
+function change() {
+  ordered = null;
+  render();
+  if (target && origin) nearest();
+  else {
+    clearTarget();
+    fit();
+  }
+}
+for (const k of ["all", "new", "done"])
+  on(k, () => {
+    filter = k;
+    change();
+  });
+$("search").oninput = () => {
+  clearTarget();
+  render();
+  fit();
+};
+on("filters", () => {
+  show(
+    '<h2>Filters</h2><label><span><input type="checkbox" id="central"> Beltline and 17 Ave only</span></label><label><span><input type="checkbox" id="priority"> Find undocumented corrals first</span></label><button class="primary" id="apply">Apply filters</button>',
+  );
+  $("central").checked = central;
+  $("priority").checked = priority;
+  on("apply", () => {
+    central = $("central").checked;
+    priority = $("priority").checked;
+    dialog.close();
+    change();
+  });
+});
+on("fit", fit);
+on("plus", () => map.zoomIn());
+on("minus", () => map.zoomOut());
+function originDialog() {
+  show(
+    '<h2>Choose a starting point</h2><p>Walking routes share your starting point and destination coordinates with the Valhalla routing service. Your movement history stays off our server.</p><button id="gps" class="primary">Use my location</button><button id="manual">Place on map</button><form id="coordinates"><div class="tools"><input required name="lat" aria-label="Latitude" placeholder="Latitude"><input required name="lon" aria-label="Longitude" placeholder="Longitude"></div><button>Use coordinates</button></form><p id="denied"></p>',
+  );
+  on("manual", () => {
+    stopGPS();
+    dialog.close();
+    pick("origin");
+  });
+  $("coordinates").onsubmit = (e) => {
+    e.preventDefault();
+    let p = { lat: +e.target.lat.value, lon: +e.target.lon.value };
+    if (!within(p))
+      return ($("denied").textContent = "Enter Calgary coordinates.");
+    dialog.close();
+    setOrigin(p);
+  };
+  on("gps", () => {
+    if (!navigator.geolocation)
+      return ($("denied").textContent =
+        "GPS unavailable. Place a point manually.");
+    $("gps").textContent = "Locating…";
+    stopGPS();
+    gps = navigator.geolocation.watchPosition(
+      ({ coords: c }) => {
+        const p = { lat: c.latitude, lon: c.longitude };
+        if (!within(p)) {
+          stopGPS();
+          if ($("denied"))
+            $("denied").textContent =
+              "Outside Calgary. Place a point manually.";
+          else toast("Outside Calgary");
+          return;
+        }
+        const first = !!$("gps") && dialog.open;
+        if (first) dialog.close();
+        setOrigin(p, c.accuracy, first);
+      },
+      () => {
+        stopGPS();
+        if ($("denied")) {
+          $("denied").textContent =
+            "Location unavailable. Place a point manually.";
+          $("gps").textContent = "Try GPS again";
+        }
+      },
+      { enableHighAccuracy: true, timeout: 12000 },
+    );
+  });
+}
+const within = (p) =>
+  p.lat > 50.7 && p.lat < 51.4 && p.lon > -114.5 && p.lon < -113.7;
+function stopGPS() {
+  if (gps != null) navigator.geolocation.clearWatch(gps);
+  gps = null;
+}
+function setOrigin(p, accuracy, first = true) {
+  if (accuracy == null) stopGPS();
+  origin = p;
+  here?.remove();
+  here = L.circleMarker(coord(p), {
+    radius: 9,
+    color: "white",
+    fillColor: "#1478ef",
+    fillOpacity: 1,
+  }).addTo(map);
+  $("message").textContent = accuracy
+    ? "GPS accuracy ±" + Math.round(accuracy) + " m"
+    : "Manual starting point";
+  if ($("accuracy"))
+    $("accuracy").textContent = accuracy
+      ? " · ±" + Math.round(accuracy) + " m"
+      : "";
+  const end = document.createElement("button");
+  end.textContent = "End navigation";
+  end.onclick = forgetOrigin;
+  $("message").append(end);
+  if (first) return target ? select(target) : nearest();
+  if (!target || !path.length) return;
+  let index = 0,
+    min = Infinity;
+  path.forEach(([lat, lon], i) => {
+    const d = distance(p, { lat, lon });
+    if (d < min) {
+      min = d;
+      index = i;
+    }
+  });
+  if (min > 60 && Date.now() - lastRoute > 20000) return select(target);
+  const current = steps.findIndex((s) => s.end_shape_index > index);
+  if ($("turn") && current !== stepIndex) {
+    stepIndex = current;
+    $("turn").textContent = steps[current]?.instruction || "At destination";
+  }
+}
+on("locate", originDialog);
+function forgetOrigin() {
+  stopGPS();
+  origin = null;
+  here?.remove();
+  ordered = null;
+  clearTarget();
+  $("message").textContent = "";
+  render();
+}
+function pick(kind) {
+  mode = kind;
+  $("pinmode").hidden = false;
+  $("pinmode").innerHTML =
+    '<div class="row">Tap the map to set ' +
+    (kind === "origin" ? "your start" : "the corral") +
+    '<button id="cancel">Cancel</button></div>';
+  on("cancel", () => {
+    mode = null;
+    $("pinmode").hidden = true;
+  });
+}
+function place({ lat, lon }) {
+  if (!within({ lat, lon })) return toast("Choose a location in Calgary");
+  const kind = mode;
+  $("cancel").click();
+  if (kind === "origin") setOrigin({ lat, lon });
+  else capture({ id: crypto.randomUUID(), lat, lon });
+}
+map.on("click", (e) => {
+  if (mode) place({ lat: e.latlng.lat, lon: e.latlng.lng });
+  else if (!target && within({ lat: e.latlng.lat, lon: e.latlng.lng }))
+    select({
+      id: crypto.randomUUID(),
+      title: "Map location",
+      area: "Calgary",
+      lat: e.latlng.lat,
+      lon: e.latlng.lng,
+      manual: true,
+    });
+});
+on("add", () => {
+  clearTarget();
+  pick("site");
+});
+const walk = (a, items) =>
+  api("walk", {
+    origin: { lat: a.lat, lon: a.lon },
+    targets: items.map(({ lat, lon }) => ({ lat, lon })),
+  });
+async function nearest() {
+  if (!origin) return originDialog();
+  clearTarget();
+  const token = ++seq;
+  const items = filtered().filter(eligible);
+  if (!items.length) {
+    forgetOrigin();
+    $("message").textContent =
+      "No unvisited stops left here. Change filters or start a new outing in Field log.";
+    return;
+  }
+  $("nearest").textContent = "Comparing walks…";
+  const results = await rank(origin, items, walk);
+  if (token !== seq) return;
+  $("nearest").innerHTML = icon("navigation") + "Find nearest unvisited";
+  ordered = priority
+    ? results.sort((a, b) => Number(!!a.site) - Number(!!b.site))
+    : results;
+  if (!ordered.length)
+    return toast("No reachable stops from this starting point.");
+  filter = "all";
+  select(ordered[0], ordered[0].metres == null);
+}
+on("nearest", nearest);
+function clearTarget() {
+  seq++;
+  target = null;
+  line?.remove();
+  path = [];
+  $("detail").hidden = true;
+  $("nearest").innerHTML = icon("navigation") + "Find nearest unvisited";
+  map.invalidateSize();
+}
+function progressFor(p, state) {
+  const old = progress[p.id];
+  progress[p.id] = state;
+  localStorage.corralScoutUndo = JSON.stringify([p.id, old]);
+  save();
+  clearTarget();
+  render();
+  if (origin) nearest();
+}
+async function select(p, fallback = false) {
+  clearTarget();
+  target = p;
+  const token = ++seq;
+  $("detail").hidden = false;
+  $("detail").innerHTML =
+    '<div class="row"><strong>' +
+    area(p) +
+    '<span id="accuracy"></span></strong><button id="dismiss" aria-label="Close stop">' +
+    icon("x") +
+    "</button></div><h2>" +
+    title(p) +
+    '</h2><div class="stopActions"><button id="imagery">' +
+    icon("images") +
+    'Nearby photos</button><div id="directions">' +
+    (origin
+      ? "Finding walking route…"
+      : '<button id="start">Get walking directions</button>') +
+    '</div></div><button class="primary" id="record">' +
+    icon("camera") +
+    'Record visit</button><div class="row"><button id="skip">Skip</button><button id="revisit">Revisit</button><button id="other">Alternatives</button></div>';
+  if (gps != null)
+    $("accuracy").textContent =
+      " · " + $("message").firstChild.textContent.replace("GPS accuracy ", "");
+  $("detail").scrollTop = 0;
+  on("dismiss", () => {
+    clearTarget();
+    render();
+  });
+  on("imagery", () => imagery(p, show));
+  if (origin) $("directions").style.flexBasis = "100%";
+  on("record", () => capture(p));
+  on("skip", () => progressFor(p, "skip"));
+  on("revisit", () => {
+    progress[p.id] = "revisit";
+    save();
+    render();
+    toast("Marked for revisit");
+  });
+  on("other", () => {
+    clearTarget();
+    render();
+    $("side").scrollTop = $("list").offsetTop - 100;
+    $("list").scrollTop = 0;
+  });
+  render();
+  map.invalidateSize();
+  const frame = (pts) =>
+    map.fitBounds(pts, {
+      paddingTopLeft: [35, 50],
+      paddingBottomRight: [
+        50,
+        innerWidth <= 760
+          ? Math.min(innerHeight * 0.46, map.getSize().y * 0.6)
+          : 55,
+      ],
+      maxZoom: 17,
+      animate: false,
+    });
+  frame([coord(p)]);
+  if (p.provider) {
+    const info = document.createElement("details");
+    info.innerHTML =
+      "<summary>" +
+      esc(p.provider) +
+      " candidate</summary><p>" +
+      esc(p.name) +
+      " · " +
+      (p.capacity == null
+        ? "Capacity unknown"
+        : "Capacity " + esc(p.capacity)) +
+      "</p>";
+    $("detail").append(info);
+  }
+  if (!origin) return on("start", originDialog);
+  try {
+    if (fallback) throw Error();
+    const trip = await walk(origin, [p]);
+    if (seq !== token) return;
+    const leg = trip.legs[0];
+    path = decode(leg.shape);
+    steps = leg.maneuvers;
+    stepIndex = 0;
+    lastRoute = Date.now();
+    line = L.polyline(path, { color: "#145fcb", weight: 6 }).addTo(map);
+    frame(path);
+    $("directions").innerHTML =
+      "<strong>" +
+      dist(trip.summary.length * 1000) +
+      " walk · " +
+      Math.ceil(trip.summary.time / 60) +
+      ' min</strong><p id="turn">' +
+      esc(steps[0].instruction) +
+      "</p><details><summary>All directions</summary><ol>" +
+      steps.map((s) => "<li>" + esc(s.instruction) + "</li>").join("") +
+      "</ol></details>";
+  } catch {
+    if (seq === token) {
+      frame([coord(origin), coord(p)]);
+      $("directions").textContent =
+        dist(distance(p, origin)) +
+        " straight-line estimate · Walking route unavailable";
+    }
+  }
+}
+const store = new Promise((resolve, reject) => {
+  const req = indexedDB.open(pages ? "corral-scout-pages" : "scout", 1);
+  req.onupgradeneeded = () =>
+    req.result.createObjectStore("entries", { keyPath: "id" });
+  req.onsuccess = () => resolve(req.result);
+  req.onerror = () => reject(req.error);
+});
+async function db(method, ...args) {
+  const s = (await store).transaction("entries", "readwrite"),
+    r = s.objectStore("entries")[method](...args);
+  return new Promise((ok, fail) => {
+    s.oncomplete = () => ok(r.result);
+    s.onabort = () => fail(s.error);
+  });
+}
+const input = (name, label, value = "", extra = "") =>
+  "<label>" +
+  label +
+  '<input name="' +
+  name +
+  '" value="' +
+  esc(value) +
+  '" ' +
+  extra +
+  "></label>";
+const statuses = [
+  "Artwork present",
+  "No artwork",
+  "Couldn’t find corral",
+  "Removed or relocated",
+];
+async function compress(file) {
+  const img = await createImageBitmap(file),
+    scale = Math.min(1, 2200 / Math.max(img.width, img.height)),
+    canvas = document.createElement("canvas");
+  canvas.width = img.width * scale;
+  canvas.height = img.height * scale;
+  canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+  img.close();
+  return canvas.toDataURL("image/jpeg", 0.86).split(",")[1];
+}
+async function capture(p, draft) {
+  const d = draft ||
+    (await db("getAll")).find((x) => x.ref === p.id && x.state === "draft") || {
+      id: crypto.randomUUID(),
+      ref: p.id,
+      site: p.site || "",
+      work: p.work || "",
+      state: "draft",
+      photos: [],
+      lat: p.lat,
+      lon: p.lon,
+      title: p.site ? p.title : "",
+      area: p.site ? p.area : "",
+      date: new Date().toLocaleDateString("sv-SE"),
+    };
+  show(
+    '<h2>Record visit</h2><p>Enter the street and confirm the actual site position from your own observation. Only the site location is published.</p><form id="visit"><label>Observation<select name="status">' +
+      statuses
+        .map(
+          (s) =>
+            "<option " +
+            (s === d.status ? "selected" : "") +
+            ">" +
+            s +
+            "</option>",
+        )
+        .join("") +
+      '</select></label><div class="row"><button type="button" id="camera">' +
+      icon("camera") +
+      'Camera</button><button type="button" id="upload">' +
+      icon("images") +
+      'Gallery</button></div><input type="file" accept="image/*" capture="environment" hidden id="snap"><input type="file" accept="image/*" multiple hidden id="files"><div id="previews" class="stack"></div>' +
+      input("description", "Describe the images or panels", d.description) +
+      input("title", "Street and corner", d.title, "required") +
+      input("area", "Neighbourhood", d.area) +
+      '<div class="tools">' +
+      input(
+        "lat",
+        "Site latitude",
+        d.lat,
+        'required type="number" step="any"',
+      ) +
+      input("lon", "Longitude", d.lon, 'required type="number" step="any"') +
+      "</div>" +
+      input("date", "Observed on", d.date, 'type="date" required') +
+      input("artist", "Artist or signature (for review)", d.artist) +
+      input("credit", "Photo credit (blank for anonymous)", d.credit) +
+      input("notes", "Private notes for curator", d.notes) +
+      '<label><span><input required type="checkbox" name="consent"> I confirm this location and have permission to share these photos.</span></label><p id="saveState">Drafts stay on this device.</p><button class="primary" id="submit">Save visit</button></form>',
+  );
+  if (pages) {
+    $("modal").querySelector("p").textContent =
+      "Confirm the location. Photos and notes stay in this browser.";
+    $("visit").consent.parentElement.lastChild.textContent =
+      " I confirm this observation.";
+    $("visit").notes.parentElement.firstChild.textContent = "Private notes";
+  }
+  editing = d.id;
+  dialog.addEventListener(
+    "close",
+    () => {
+      editing = null;
+    },
+    { once: true },
+  );
+  const form = $("visit");
+  async function persist() {
+    Object.assign(d, Object.fromEntries(new FormData(form)), {
+      lat: +form.lat.value,
+      lon: +form.lon.value,
+      consent: form.consent.checked,
+    });
+    try {
+      await db("put", d);
+      $("saveState").textContent = "Draft saved on device";
+    } catch {
+      $("saveState").textContent = "Storage full. Keep this form open.";
+    }
+  }
+  form.oninput = persist;
+  function previews() {
+    form.description.required = !!d.photos.length;
+    $("previews").innerHTML = d.photos
+      .map(
+        (x, i) =>
+          '<img alt="Panel ' +
+          (i + 1) +
+          '" src="data:image/jpeg;base64,' +
+          x +
+          '"><button type="button">Remove photo ' +
+          (i + 1) +
+          "</button>",
+      )
+      .join("");
+    $("previews")
+      .querySelectorAll("button")
+      .forEach(
+        (btn, i) =>
+          (btn.onclick = () => {
+            d.photos.splice(i, 1);
+            previews();
+            persist();
+          }),
+      );
+  }
+  previews();
+  for (const [btn, file] of [
+    ["camera", "snap"],
+    ["upload", "files"],
+  ]) {
+    on(btn, () => $(file).click());
+    $(file).onchange = async (e) => {
+      $("submit").disabled = true;
+      try {
+        for (const f of e.target.files) {
+          if (d.photos.length >= 6) {
+            $("saveState").textContent = "Six photos per visit";
+            break;
+          }
+          d.photos.push(await compress(f));
+          previews();
+          await persist();
+        }
+      } catch {
+        $("saveState").textContent = "Image unavailable. Try a JPEG.";
+      } finally {
+        e.target.value = "";
+        $("submit").disabled = false;
+      }
+    };
+  }
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    await persist();
+    if (!within(d))
+      return ($("saveState").textContent = "Check Calgary coordinates");
+    $("submit").disabled = true;
+    d.state = pages ? "local" : "pending";
+    try {
+      await db("put", d);
+    } catch {
+      d.state = "draft";
+      $("submit").disabled = false;
+      return ($("saveState").textContent = "Could not save. Check storage.");
+    }
+    editing = null;
+    dialog.close();
+    if (pages) {
+      catalog = await api("catalogue");
+      await refresh();
+    }
+    tab("explore");
+    progressFor(p, "visited");
+    toast("Visit saved on this device");
+    sync();
+  };
+}
+let syncing = false,
+  editing;
+async function sync() {
+  if (pages || syncing || !navigator.onLine) return;
+  syncing = true;
+  try {
+    for (const d of await db("getAll")) {
+      if (!["pending", "failed"].includes(d.state) || editing === d.id)
+        continue;
+      try {
+        const { ref, state, ...submission } = d;
+        await api("visit", submission);
+        d.state = "synced";
+        d.photos = [];
+        toast("Synced · Awaiting curator review");
+      } catch {
+        d.state = "failed";
+        toast("Upload failed · Saved in Field log");
+      }
+      await db("put", d);
+      if (view === "log") log();
+    }
+  } finally {
+    syncing = false;
+  }
+}
+function tab(id) {
+  view = id;
+  for (const k of ["explore", "gallery", "log"])
+    $(k).classList.toggle("active", k === id);
+  $("canvas").hidden = $("side").hidden = id !== "explore";
+  $("page").hidden = id === "explore";
+  if (id === "explore") map.invalidateSize();
+  if (id === "gallery") gallery();
+  if (id === "log") log();
+}
+for (const k of ["explore", "gallery", "log"]) on(k, () => tab(k));
+async function log() {
+  const entries = await db("getAll");
+  if (view !== "log") return;
+  $("page").innerHTML =
+    '<div class="row"><h1>Field log</h1><button id="admin">Curator review</button></div><p>Private progress on this device. Synced visits await curator review.</p><div class="tools row"><button id="undo">Undo progress</button><button id="reset">New outing</button><button id="retry">Retry sync</button></div><div class="grid">' +
+    entries
+      .map(
+        (d, i) =>
+          '<div class="card"><strong>' +
+          esc(d.title || "Untitled visit") +
+          "</strong><p>" +
+          esc(d.date) +
+          " · " +
+          esc(d.status) +
+          " · " +
+          d.state +
+          "</p>" +
+          (["draft", "failed"].includes(d.state)
+            ? '<button data-d="' + i + '">Resume</button>'
+            : "") +
+          "</div>",
+      )
+      .join("") +
+    '</div><h3>Outing</h3><div class="grid">' +
+    pins
+      .filter((p) => progress[p.id])
+      .map(
+        (p) =>
+          '<button data-ref="' +
+          esc(p.id) +
+          '">' +
+          title(p) +
+          " · " +
+          progress[p.id] +
+          "</button>",
+      )
+      .join("") +
+    "</div>";
+  document.querySelectorAll("[data-d]").forEach(
+    (b) =>
+      (b.onclick = () => {
+        const d = entries[b.dataset.d];
+        capture({ id: d.ref }, { ...d, state: "draft" });
+      }),
+  );
+  document.querySelectorAll("[data-ref]").forEach(
+    (b) =>
+      (b.onclick = () => {
+        tab("explore");
+        select(pins.find((p) => p.id === b.dataset.ref));
+      }),
+  );
+  if (pages) {
+    $("admin").hidden = $("retry").hidden = true;
+    $("page").querySelector("p").textContent =
+      "Visits and photos are saved only in this browser. View them in Catalogue.";
+  }
+  on("admin", login);
+  on("retry", () => {
+    sync();
+    toast(navigator.onLine ? "Checking uploads" : "Offline");
+  });
+  on("undo", () => {
+    if (localStorage.corralScoutUndo) {
+      const [id, prev] = JSON.parse(localStorage.corralScoutUndo);
+      progress[id] = prev;
+      delete localStorage.corralScoutUndo;
+      save();
+      render();
+      log();
+    } else toast("Nothing to undo");
+  });
+  on("reset", () => {
+    for (const k in progress) if (progress[k] === "skip") delete progress[k];
+    forgetOrigin();
+    save();
+    render();
+    log();
+    toast("Skipped stops restored");
+  });
+}
+const photo = (id, desc, small = false) =>
+  '<img loading="lazy" src="' +
+  (pages ? "data:image/jpeg;base64," : "/photo/") +
+  id +
+  (!pages && small ? "?small=1" : "") +
+  '" alt="' +
+  esc(desc) +
+  '">';
+function openEntry(v, site = false) {
+  const rows = catalog.filter((x) =>
+    site ? x.site === v.site : x.work === v.work,
+  );
+  history.replaceState(
+    null,
+    "",
+    "#" + (site ? "site/" + v.site : "art/" + v.work),
+  );
+  show(
+    "<h2>" +
+      title(v) +
+      "</h2><p>" +
+      area(v) +
+      " · Last seen " +
+      rows[0].date +
+      (!site && v.firstSeen !== v.lastSeen
+        ? " · First seen " + v.firstSeen
+        : "") +
+      "</p>" +
+      rows
+        .map(
+          (x) =>
+            '<section class="stack"><a href="#art/' +
+            x.work +
+            '">' +
+            esc(x.artists || "Unknown artist") +
+            "</a><p>" +
+            x.date +
+            " · " +
+            esc(x.status) +
+            "</p>" +
+            x.photos.map((id) => photo(id, x.description)).join("") +
+            "<p>" +
+            esc(x.description) +
+            " " +
+            (x.credit ? " · Photo by " + esc(x.credit) : "") +
+            "</p></section>",
+        )
+        .join("") +
+      '<a href="#site/' +
+      v.site +
+      '">Site history</a><button id="sitePhotos">Nearby photos</button><button id="report">Suggest credit, correction or removal</button>',
+  );
+  on("sitePhotos", () => imagery(v, show));
+  $("report").hidden = pages;
+  on("report", () => report(v.work));
+}
+function report(work = "") {
+  show(
+    '<h2>Contact the curator</h2><form id="reportForm"><label>Credit evidence, correction or removal request<textarea required maxlength="900" name="text"></textarea></label><button class="primary">Send for review</button></form>',
+  );
+  $("reportForm").onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api("report", { message: work + " " + e.target.text.value });
+      dialog.close();
+      toast("Sent to curator");
+    } catch {
+      toast("Could not send");
+    }
+  };
+}
+async function gallery() {
+  $("page").innerHTML =
+    '<div class="row"><h1>Art catalogue</h1><button id="switch">Map view</button></div><div class="tools"><input type="search" id="query" placeholder="Artist, street, neighbourhood or description"></div><div class="row"><label><span><input type="checkbox" id="unknown"> Unknown artist</span></label><label>Seen on<input type="date" id="date"></label><button id="contact">Contact curator</button></div><div id="results"></div>';
+  if (pages) {
+    $("contact").hidden = true;
+    $("page").querySelector("h1").textContent = "My catalogue";
+  }
+  let mapped = false;
+  function draw() {
+    const rows = catalog.filter(
+      (v) =>
+        (!$("unknown").checked || !v.artists) &&
+        (!$("date").value || v.date === $("date").value) &&
+        [v.title, v.area, v.artists || "Unknown artist", v.description]
+          .join(" ")
+          .toLowerCase()
+          .includes($("query").value.toLowerCase()),
+    );
+    $("results").innerHTML = !rows.length
+      ? '<div class="card"><h3>' +
+        (!catalog.length
+          ? pages
+            ? "No saved visits yet"
+            : "No approved observations yet"
+          : "No matches") +
+        (pages
+          ? "</h3><p>Record a visit from the map to add photos on this device.</p></div>"
+          : "</h3><p>Reviewed photographs and site histories appear here.</p></div>")
+      : mapped
+        ? '<div id="artmap"></div>'
+        : '<div class="grid">' +
+          rows
+            .map(
+              (v) =>
+                '<button class="card">' +
+                (v.photos.length
+                  ? photo(v.photos[0], v.description, true)
+                  : esc(v.status)) +
+                "<strong>" +
+                title(v) +
+                "</strong><p>" +
+                esc(v.artists || "Unknown artist") +
+                " · " +
+                v.date +
+                "</p></button>",
+            )
+            .join("") +
+          "</div>";
+    if (mapped && rows.length) {
+      const m = makeMap("artmap");
+      m.fitBounds(rows.map(coord), { maxZoom: 16, padding: [40, 40] });
+      rows.forEach((v) => marker(m, v, () => openEntry(v, true)));
+    } else
+      $("results")
+        .querySelectorAll("button")
+        .forEach((b, i) => (b.onclick = () => openEntry(rows[i])));
+  }
+  on("switch", () => {
+    mapped = !mapped;
+    $("switch").textContent = mapped ? "Grid view" : "Map view";
+    draw();
+  });
+  on("contact", () => report());
+  for (const id of ["query", "date", "unknown"]) $(id).oninput = draw;
+  draw();
+  try {
+    catalog = await api("catalogue");
+    if (view === "gallery") draw();
+  } catch {
+    toast("Catalogue offline");
+  }
+}
+function permalink() {
+  const [type, id] = location.hash.slice(1).split("/");
+  const v =
+    id && catalog.find((v) => (type === "site" ? v.site : v.work) === id);
+  if (v) {
+    tab("gallery");
+    openEntry(v, type === "site");
+  }
+}
+window.onhashchange = permalink;
+dialog.onclose = () => {
+  if (location.hash) history.replaceState(null, "", location.pathname);
+};
+function login() {
+  show(
+    '<h2>Curator access</h2><form id="login">' +
+      input("key", "Curator key", "", 'type="password" required') +
+      '<button class="primary">Sign in</button><p id="error"></p></form>',
+  );
+  $("login").onsubmit = (e) => {
+    e.preventDefault();
+    queue(e.target.key.value);
+  };
+}
+async function queue(key) {
+  const admin = (path, body) => api("admin/" + path, body, key);
+  try {
+    const { visits, reports } = await admin("queue");
+    catalog = await api("catalogue");
+    show('<h2>Review queue</h2><div id="pending" class="stack"></div>');
+    async function review(body) {
+      try {
+        await admin("review", body);
+        await queue(key);
+      } catch {
+        alert("Review failed. Check site, installation and evidence.");
+      }
+    }
+    for (const v of visits) {
+      const f = document.createElement("form");
+      f.onsubmit = (e) => e.preventDefault();
+      f.innerHTML =
+        "<h3>" +
+        title(v) +
+        "</h3><p>" +
+        area(v) +
+        " · " +
+        v.lat +
+        ", " +
+        v.lon +
+        " · " +
+        v.date +
+        " · " +
+        esc(v.status) +
+        "</p><p>" +
+        esc(v.description) +
+        " · Photo credit " +
+        esc(v.credit || "Anonymous") +
+        "</p><p>Private notes · " +
+        esc(v.notes) +
+        " · Suggested artist " +
+        esc(v.artist) +
+        '</p><div class="stack"></div><label>Match site and installation<select name="match"><option value="">New site</option>' +
+        catalog
+          .map(
+            (x, i) =>
+              '<option value="s' +
+              i +
+              '">' +
+              title(x) +
+              ' · new installation</option><option value="w' +
+              i +
+              '">' +
+              title(x) +
+              " · " +
+              x.date +
+              " · same installation</option>",
+          )
+          .join("") +
+        '</select></label><label><span><input type="checkbox" name="correct"> Update site position and title</span></label>' +
+        input("artists", "Verified artists (comma separated)") +
+        input("evidence", "Supporting evidence") +
+        '<label><span><input type="checkbox" required> Checked location, rights, consent, faces, plates and credits</span></label><button class="primary">Approve</button><button type="button">Hide submission</button>';
+      f.querySelector(".primary").disabled = true;
+      $("pending").append(f);
+      for (const id of v.photos) {
+        const res = await fetch("/admin/photo/" + id, {
+          headers: { Authorization: "Bearer " + key },
+        });
+        if (!res.ok) throw Error();
+        const img = new Image();
+        img.alt = "Review photo";
+        img.src = URL.createObjectURL(await res.blob());
+        img.onload = () => URL.revokeObjectURL(img.src);
+        f.querySelector("div").append(img);
+      }
+      f.querySelector(".primary").disabled = false;
+      f.onsubmit = (e) => {
+        e.preventDefault();
+        const value = f.match.value,
+          x = catalog[value.slice(1)];
+        review({
+          id: v.id,
+          checked: true,
+          site: x?.site,
+          work: value.startsWith("w") ? x.work : "",
+          correct: f.correct.checked,
+          artists: f.artists.value,
+          evidence: f.evidence.value,
+        });
+      };
+      f.lastChild.onclick = () => review({ id: v.id, decision: "hide" });
+    }
+    if (!visits.length) $("pending").innerHTML = "<p>No pending visits</p>";
+    for (const r of reports) {
+      const b = document.createElement("button");
+      b.textContent = "Resolve · " + r.message;
+      b.onclick = () => review({ id: r.id, decision: "resolve" });
+      $("pending").append(b);
+    }
+    for (const v of catalog) {
+      const f = document.createElement("form");
+      f.innerHTML =
+        "<strong>" +
+        title(v) +
+        " · " +
+        v.date +
+        "</strong><p>" +
+        v.work +
+        "</p>" +
+        input("artists", "Artist credit", v.artists) +
+        input("evidence", "Evidence", "", "required") +
+        '<button>Update credit</button><button type="button">Unpublish</button>';
+      f.onsubmit = async (e) => {
+        e.preventDefault();
+        await admin("credit", {
+          work: v.work,
+          artists: f.artists.value,
+          evidence: f.evidence.value,
+        });
+        queue(key);
+      };
+      f.lastChild.onclick = () => review({ id: v.id, decision: "hide" });
+      $("pending").append(f);
+    }
+  } catch (e) {
+    if ($("error")) $("error").textContent = e.message;
+    else alert(e.message);
+  }
+}
+on("help", () => {
+  show(
+    '<h2>Corral Scout</h2><p>Explore Calgary’s scooter corrals. Select a pin or find the nearest unvisited stop. Orange marks unvisited stops and green marks your visits.</p><p>Tap the crosshair to set a starting point. Routes send coordinates to Valhalla. Use Add corral to document an unmarked location. Private drafts remain in this browser.</p><button id="sources">Data sources</button><button id="contactUs">Corrections and removals</button>',
+  );
+  on("sources", () => $("source").click());
+  if (pages) $("contactUs").hidden = true;
+  on("contactUs", () => report());
+});
+icons();
+if (pages) {
+  document.querySelector(".hero h1").textContent = "Explore Calgary";
+  $("all").textContent = "All stops";
+  $("search").placeholder = "Search locations";
+  $("nearest").insertAdjacentHTML(
+    "afterend",
+    '<p id="pilotNote">Explore unverified 17 Ave pilot intersections or tap any map spot for nearby photos. Visits stay on this device.</p>',
+  );
+}
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js");
+api("catalogue")
+  .then((rows) => {
+    catalog = rows;
+    permalink();
+  })
+  .catch(() => {})
+  .finally(refresh);
+setInterval(() => {
+  if (
+    !document.hidden ||
+    feeds.some((f) => f.updated * 1000 < Date.now() - 540000)
+  )
+    refresh();
+  sync();
+}, 55000);
+window.addEventListener("online", () => {
+  refresh();
+  sync();
+});
+window.addEventListener("offline", render);
+sync();

@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en" data-pages>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>Corral Scout · Calgary</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./leaflet/leaflet.css" />
+    <link rel="stylesheet" href="./style.css" />
+    <script src="./leaflet/leaflet.js"></script>
+    <script src="./icons.js"></script>
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg viewBox="0 0 44 44" width="42" height="42" fill="none">
+          <rect width="44" height="44" rx="13" fill="#ff5a2a" />
+          <g
+            stroke="white"
+            stroke-width="2.6"
+            stroke-linejoin="round"
+            stroke-linecap="round"
+          >
+            <circle cx="11" cy="30" r="4" />
+            <circle cx="33" cy="30" r="4" />
+            <path d="M11 30h10l9-11m3 11-6-20h-6M8 20h9m-5-5h7" />
+          </g></svg
+        >Corral Scout
+      </div>
+      <nav>
+        <button id="explore" class="active">
+          <i data-lucide="map"></i>Explore</button
+        ><button id="gallery"><i data-lucide="images"></i>Catalogue</button
+        ><button id="log"><i data-lucide="notebook-tabs"></i>Field log</button>
+      </nav>
+      <button id="help" aria-label="About Corral Scout">
+        <i data-lucide="circle-help"></i>
+      </button>
+    </header>
+    <main>
+      <section id="side">
+        <div class="hero">
+          <small><i data-lucide="map-pin"></i> Calgary, AB</small>
+          <h1>Corral map</h1>
+        </div>
+        <div class="pad">
+          <button class="primary" id="nearest">
+            <i data-lucide="navigation"></i> Find nearest unvisited
+          </button>
+          <div id="message" role="status"></div>
+          <div class="tools">
+            <label class="search"
+              ><i data-lucide="search"></i
+              ><input
+                type="search"
+                id="search"
+                placeholder="Search Calgary corrals"
+                aria-label="Search corrals" /></label
+            ><button id="filters" aria-label="Filters">
+              <i data-lucide="sliders-horizontal"></i>
+            </button>
+          </div>
+          <div class="chips">
+            <button class="selected" id="all">All corrals</button
+            ><button id="new">Unvisited</button
+            ><button id="done">Visited</button>
+          </div>
+        </div>
+        <div class="row heading">
+          <strong id="count">Loading corrals…</strong
+          ><button class="link" id="source"></button>
+        </div>
+        <div id="list"></div>
+      </section>
+      <section id="canvas" aria-label="Calgary map">
+        <div id="map"></div>
+        <div class="maptools">
+          <button
+            id="locate"
+            aria-label="Set starting point"
+            title="Set starting point"
+          >
+            <i data-lucide="locate-fixed"></i></button
+          ><button id="fit" aria-label="Fit all stops" title="Fit all stops">
+            <i data-lucide="maximize"></i></button
+          ><button id="plus" aria-label="Zoom in">
+            <i data-lucide="plus"></i></button
+          ><button id="minus" aria-label="Zoom out">
+            <i data-lucide="minus"></i>
+          </button>
+        </div>
+        <div id="legend">
+          <span><b></b>Unvisited</span><span><b></b>Visited</span>
+        </div>
+        <button id="add"><i data-lucide="plus"></i>Add corral</button>
+        <div id="pinmode" hidden></div>
+        <article id="detail" hidden></article>
+      </section>
+      <section id="page" hidden></section>
+    </main>
+    <dialog>
+      <button id="close" aria-label="Close"><i data-lucide="x"></i></button>
+      <div id="modal"></div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>
