@@ -7,7 +7,14 @@ buildSync({
   outfile: "public/scan.js",
 });
 import { mkdirSync, copyFileSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 const root = "dist/";
+const revision = (file) =>
+  createHash("sha256")
+    .update(readFileSync(root + file))
+    .digest("hex")
+    .slice(0, 12);
+const versioned = (file) => "./" + file + "?v=" + revision(file);
 mkdirSync(root + "leaflet", { recursive: true });
 for (const file of [
   "app.js",
@@ -39,11 +46,16 @@ for (const [dep, file] of [
     "node_modules/" + dep + "/LICENSE",
     root + file + "-LICENSE.txt",
   );
-writeFileSync(
-  root + "index.html",
-  readFileSync("public/index.html", "utf8").replace(
-    '<html lang="en">',
-    '<html lang="en" data-pages>',
-  ),
+// New asset URLs bypass cached modules from earlier Pages deployments.
+const app = readFileSync(root + "app.js", "utf8").replace(
+  /"\.\/([\w-]+\.js)"/g,
+  (match, file) => (file === "sw.js" ? match : JSON.stringify(versioned(file))),
 );
+writeFileSync(root + "app.js", app);
+const html = readFileSync("public/index.html", "utf8")
+  .replace('<html lang="en">', '<html lang="en" data-pages>')
+  .replace("./app.js", versioned("app.js"))
+  .replace("./style.css", versioned("style.css"));
+for (const page of ["index.html", "move.html"])
+  writeFileSync(root + page, html);
 writeFileSync(root + ".nojekyll", "");

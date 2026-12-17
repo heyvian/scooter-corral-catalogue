@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 const srv = http
   .createServer((req, res) => {
-    let path = req.url.slice(1) || "index.html";
+    let path = req.url.split("?")[0].slice(1) || "index.html";
     if (!/^[\w./-]+$/.test(path) || path.includes("..")) return res.end();
     try {
       res.setHeader(

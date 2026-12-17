@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 const srv = http
   .createServer((req, res) => {
-    let path = req.url.slice(1) || "index.html";
+    let path = req.url.split("?")[0].slice(1) || "index.html";
     if (!/^[\w./-]+$/.test(path) || path.includes("..")) return res.end();
     try {
       res.setHeader(
@@ -50,6 +50,9 @@ try {
     waitUntil: "domcontentloaded",
   });
   await p.waitForSelector(".stop.visited");
+  await p.tap("#mapMove");
+  await p.waitForSelector("#pinChoices button");
+  await p.tap("#close");
   const names = await p.locator(".stop.visited strong").allTextContents();
   const leads = await p.locator(".stop:not(.visited) strong").allTextContents();
   console.log(names, leads);
@@ -58,6 +61,11 @@ try {
     !leads.includes("17 Ave + 6 St SW") && !leads.includes("17 Ave + 8 St SW"),
   );
   await p.locator(".stop.visited").first().click();
+  assert(
+    await p
+      .locator("#moveStop")
+      .evaluate((b) => b.getBoundingClientRect().bottom < innerHeight - 61),
+  );
   await p.click("#moveStop");
   await p.waitForSelector("#pinEditor");
   await p.click("#close");
@@ -97,6 +105,35 @@ try {
   );
   await p.click("#moveFromCatalogue");
   await p.waitForSelector("#pinChoices button");
+  const address = process.argv[2] || "http://127.0.0.1:3188/";
+  for (const size of [
+    { width: 440, height: 860 },
+    { width: 375, height: 667 },
+  ]) {
+    await p.setViewportSize(size);
+    await p.goto(address + "move.html");
+    await p
+      .locator("#pinChoices button")
+      .filter({ hasText: "Pencil sketches" })
+      .first()
+      .tap();
+    await p.waitForSelector("#pinEditor");
+    console.log(
+      size.width,
+      await p
+        .locator("#savePin")
+        .evaluate((b) => [b.getBoundingClientRect().bottom, innerHeight]),
+    );
+    if (size.width === 440) {
+      await p.click("#close");
+      await p
+        .locator(".stop")
+        .filter({ hasText: "Pencil sketches" })
+        .first()
+        .tap();
+      await p.screenshot({ path: "/tmp/phone-pin.png" });
+    }
+  }
   console.log("Shared status, field log, private filter and reload passed");
 } finally {
   await browser?.close();
