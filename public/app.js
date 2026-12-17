@@ -713,8 +713,9 @@ async function select(p, fallback = false) {
   if (personal && p.site) {
     $("record").insertAdjacentHTML(
       "beforebegin",
-      '<button id="history">View shared visits</button>',
+      '<div class="row"><button id="history">View shared visits</button><button id="moveStop">Move pin</button></div>',
     );
+    on("moveStop", () => movePin(p));
     on("history", () => openEntry(p, true));
   }
   if (personal && p.manual) {
@@ -1269,6 +1270,91 @@ const photo = (id, desc, small = false) =>
   '" alt="' +
   esc(desc) +
   '">';
+function movePin(entry) {
+  const v = catalog.find((row) => row.site === entry.site) || entry;
+  show(
+    "<h2>Move pin</h2><strong>" +
+      title(v) +
+      '</strong><p>Drag the orange pin or tap the map. This changes the shared location for every visit at this corral.</p><div id="pinEditor" aria-label="Location editor"></div><form id="moveForm"><div class="row"><output id="pinPosition"></output><button type="button" id="resetPin">Reset</button></div>' +
+      keyField().replace("Submission key", "Owner key") +
+      '<span role="status" id="pinStatus"></span><button class="primary" id="savePin" disabled>Save location</button></form>',
+  );
+  const editor = makeMap("pinEditor").setView(coord(v), 19);
+  L.control.zoom({ position: "topleft" }).addTo(editor);
+  const pin = L.marker(coord(v), {
+    draggable: true,
+    autoPan: true,
+    title: "Drag to move corral",
+    icon: L.divIcon({
+      className: "moveHandle",
+      html: '<div class="pin"></div>',
+      iconSize: [52, 54],
+      iconAnchor: [26, 47],
+    }),
+  }).addTo(editor);
+  const form = $("moveForm"),
+    status = $("pinStatus"),
+    save = $("savePin");
+  const point = () => {
+    const { lat, lng } = pin.getLatLng();
+    return { lat: +lat.toFixed(6), lon: +lng.toFixed(6) };
+  };
+  function update() {
+    const p = point(),
+      metres = distance(v, p);
+    $("pinPosition").textContent = p.lat.toFixed(6) + ", " + p.lon.toFixed(6);
+    save.disabled = metres < 0.1 || !within(p);
+    status.textContent = !within(p)
+      ? "Choose a location in Calgary."
+      : metres < 0.1
+        ? ""
+        : dist(metres) + " from the original pin";
+  }
+  pin.on("move", update);
+  editor.on("click", (e) => pin.setLatLng(e.latlng));
+  on("resetPin", () => {
+    pin.setLatLng(coord(v));
+    editor.setView(coord(v), 19);
+  });
+  update();
+  dialog.addEventListener("close", () => editor.remove(), { once: true });
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (save.disabled) return;
+    const p = point();
+    const key = $("accessKey").value.trim();
+    save.disabled = true;
+    $("resetPin").disabled = true;
+    editor.getContainer().inert = true;
+    status.textContent = "Saving…";
+    try {
+      await request(
+        "location",
+        { site: v.site, revision: v.revision || 0, ...p },
+        key,
+      );
+    } catch (err) {
+      if (form.isConnected) {
+        save.disabled = false;
+        $("resetPin").disabled = false;
+        editor.getContainer().inert = false;
+        status.textContent = err.message;
+      }
+      return;
+    }
+    if (form.isConnected) dialog.close();
+    clearTarget();
+    try {
+      await reloadShared();
+      if (view === "gallery") tab("gallery");
+      else if (view === "explore") map.setView(coord(p), 19);
+      toast("Shared location saved");
+    } catch {
+      toast("Location saved. Reload to refresh the map.");
+    }
+  };
+}
+
 function openEntry(v, site = false) {
   const rows = catalog.filter((x) =>
     site ? x.site === v.site : x.work === v.work,
@@ -1321,8 +1407,9 @@ function openEntry(v, site = false) {
   if (personal) {
     $("report").insertAdjacentHTML(
       "beforebegin",
-      '<button id="morePhotos" class="primary">Add photos or visit</button>',
+      '<button id="morePhotos" class="primary">Add photos or visit</button><button id="moveVisit">Move pin · owner</button>',
     );
+    on("moveVisit", () => movePin(v));
     on("morePhotos", () => capture({ ...v, id: v.site }));
     $("report").insertAdjacentHTML(
       "beforebegin",
