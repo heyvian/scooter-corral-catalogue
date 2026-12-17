@@ -1,8 +1,18 @@
+import { buildSync } from "esbuild";
+buildSync({
+  entryPoints: ["scan-source.js"],
+  bundle: true,
+  minify: true,
+  format: "esm",
+  outfile: "public/scan.js",
+});
 import { mkdirSync, copyFileSync, readFileSync, writeFileSync } from "node:fs";
 const root = "dist/";
 mkdirSync(root + "leaflet", { recursive: true });
 for (const file of [
   "app.js",
+  "community.js",
+  "scan.js",
   "core.js",
   "imagery.js",
   "recognition.js",

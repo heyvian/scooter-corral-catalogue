@@ -769,3 +769,52 @@ a,
   padding: 24px;
   gap: 20px;
 }
+#visit details {
+  border-block: 1px solid #dbe2e9;
+  padding: 14px 0;
+}
+#visit summary {
+  font-weight: 750;
+  cursor: pointer;
+}
+#visit details label {
+  margin-top: 14px;
+  gap: 6px;
+}
+#visit input,
+#visit select,
+#visit details,
+#visit .tools,
+#visit label,
+#issue label,
+#issue select {
+  min-width: 0;
+}
+#checks:empty,
+#previews:empty,
+#keyError:empty {
+  display: none;
+}
+#checks p {
+  background: #edf7f4;
+  border-radius: 12px;
+  padding: 12px;
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+#checks button {
+  display: block;
+  margin-top: 8px;
+}
+#saveState,
+#keyError {
+  font-weight: 700;
+  color: #92422b;
+}
+#visit .stack img {
+  max-height: 36dvh;
+  object-fit: contain;
+}
+#visit .stack {
+  grid-template-columns: minmax(0, 1fr);
+}

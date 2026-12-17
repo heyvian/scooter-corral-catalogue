@@ -1,0 +1,171 @@
+export const root = "https://corral-scout-yyc.roancastle1.chatgpt.site/";
+let current = "";
+export const keyField = () =>
+  '<label>Submission key<input type="password" id="accessKey" required autocomplete="off" value="' +
+  current +
+  '"></label>';
+export async function request(path, body, key = "") {
+  let r;
+  try {
+    r = await fetch(root + path, {
+      method: body ? "POST" : "GET",
+      headers: {
+        ...(key ? { "X-Scout-Key": key } : {}),
+        ...(body ? { "Content-Type": "application/json" } : {}),
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(45000),
+    });
+  } catch {
+    throw Error(
+      "Could not reach the catalogue. Check your connection and retry.",
+    );
+  }
+  const data = await r.json().catch(() => null);
+  if (!r.ok || !data)
+    throw Error(data?.error || "Request failed. Try fewer photos or retry.");
+  if (key && /^[a-f0-9]{40,64}$/.test(key)) current = key;
+  return data;
+}
+export function submit(d, key) {
+  const {
+    id,
+    lat,
+    lon,
+    date,
+    status,
+    photos,
+    site,
+    work,
+    title,
+    area,
+    credit,
+    artist,
+    description,
+  } = d;
+  return request(
+    "submit",
+    {
+      id,
+      lat,
+      lon,
+      date,
+      status,
+      photos,
+      site,
+      work,
+      title,
+      area,
+      credit,
+      artist,
+      description,
+    },
+    key.trim(),
+  );
+}
+export function manage({ show, esc, $, toast, refresh }) {
+  show(
+    '<h2>Manage contributions</h2><form id="unlock">' +
+      keyField().replace("Submission key", "Owner key") +
+      '<button class="primary">Review and manage keys</button></form><button id="forget">Forget key</button>',
+  );
+  $("forget").onclick = () => {
+    current = "";
+    $("accessKey").value = "";
+  };
+  $("unlock").onsubmit = async (e) => {
+    e.preventDefault();
+    const key = $("accessKey").value.trim();
+    const action = async (fn) => {
+      try {
+        await fn();
+      } catch (e) {
+        toast(e.message);
+        const hint = $("keyError");
+        if (hint) hint.textContent = e.message;
+      }
+    };
+    const draw = async () => {
+      const { keys, queue } = await request("review", undefined, key);
+      show(
+        '<h2>Contributor keys</h2><p>Keep your owner key private. Revoking a key leaves its photos in place.</p><form id="issue"><label>Name<input maxlength="60" name="label" placeholder="Friend"></label><label>Access<select name="tier"><option value="trusted">Trusted · publish immediately</option><option value="review">Review · approve before publishing</option></select></label><button class="primary">Create key</button></form><div id="issued"></div><p id="keyError"></p>' +
+          keys
+            .map(
+              (k) =>
+                '<div class="row"><strong>' +
+                esc(k.label) +
+                " · " +
+                esc(k.tier) +
+                '</strong><button data-revoke="' +
+                esc(k.id) +
+                '">Revoke</button></div>',
+            )
+            .join("") +
+          "<h2>For review · " +
+          queue.length +
+          '</h2><div id="queue"></div>',
+      );
+      $("issue").onsubmit = (e) => {
+        e.preventDefault();
+        const data = Object.fromEntries(new FormData(e.target));
+        action(async () => {
+          const { token } = await request("issue", data, key);
+          await draw();
+          $("issued").innerHTML =
+            "<label>Copy now · shown once<input readonly></label>";
+          const field = $("issued").querySelector("input");
+          field.value = token;
+          field.select();
+        });
+      };
+      document.querySelectorAll("[data-revoke]").forEach(
+        (b) =>
+          (b.onclick = () =>
+            action(async () => {
+              if (confirm("Revoke this key?")) {
+                await request("revoke", { id: b.dataset.revoke }, key);
+                await draw();
+              }
+            })),
+      );
+      for (const v of queue) {
+        const card = document.createElement("section");
+        card.className = "stack";
+        card.innerHTML =
+          "<h3>" +
+          esc(v.title) +
+          "</h3><p>" +
+          [v.status, v.date, v.lat, v.lon, v.artist, v.credit, v.description]
+            .map(esc)
+            .join(" · ") +
+          '</p><div class="row"><button>Publish</button><button>Hide</button></div>';
+        $("queue").append(card);
+        const buttons = card.querySelectorAll("button");
+        buttons.forEach((b, i) => {
+          b.disabled = !i;
+          b.onclick = () =>
+            action(async () => {
+              await request("moderate", { id: v.id, publish: i === 0 }, key);
+              card.remove();
+              await refresh();
+              await draw();
+            });
+        });
+        for (const photo of v.photos) {
+          const r = await fetch(root + "photo/" + photo, {
+            headers: { "X-Scout-Key": key },
+          });
+          if (!r.ok) throw Error("Photo could not load");
+          const img = new Image();
+          img.style.width = "100%";
+          img.onload = () => URL.revokeObjectURL(img.src);
+          img.src = URL.createObjectURL(await r.blob());
+          card.insertBefore(img, card.lastChild);
+        }
+        buttons[0].disabled = false;
+      }
+    };
+    await action(draw);
+  };
+  $("unlock").insertAdjacentHTML("afterend", '<p id="keyError"></p>');
+}

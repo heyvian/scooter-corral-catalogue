@@ -59,7 +59,7 @@ app.use((req, res, next) => {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "Content-Security-Policy":
-      "default-src 'self'; img-src 'self' blob: data: https://tile.openstreetmap.org https://cdn.kartaview.org https://thumb.wikimedia.org https://upload.wikimedia.org; connect-src 'self' https://commons.wikimedia.org https://api.kartaview.org; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'",
+      "default-src 'self'; img-src 'self' https://corral-scout-yyc.roancastle1.chatgpt.site blob: data: https://tile.openstreetmap.org https://cdn.kartaview.org https://thumb.wikimedia.org https://upload.wikimedia.org; connect-src 'self' https://corral-scout-yyc.roancastle1.chatgpt.site https://commons.wikimedia.org https://api.kartaview.org; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'",
   });
   if (req.method === "POST" && !req.is("application/json"))
     return res.sendStatus(415);
