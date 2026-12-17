@@ -192,3 +192,25 @@ test("only the generic pilot disappears when a nearby confirmed intersection mat
   assert.equal(coveredPilot(lead, [{ ...other, lat: 51.01 }]), false);
   assert.equal(coveredPilot({ ...lead, pilot: false }, [other]), false);
 });
+
+import { catalogueCards } from "./public/core.js";
+test("catalogue keeps opposite pins separate and searches historical notes without losing covers", () => {
+  const first = { site: "a", work: "w", date: "2026-02-01", photos: ["front"] };
+  const note = { ...first, photos: [], description: "flowers" };
+  const other = { ...first, site: "b", photos: ["other"] };
+  const visits = [first, note, other];
+  assert.deepEqual(
+    catalogueCards(visits).map((c) => c.visit),
+    [first, other],
+  );
+  assert.deepEqual(
+    catalogueCards(visits, (v) => v.description === "flowers"),
+    [{ visit: note, cover: first }],
+  );
+  assert.equal(
+    catalogueCards([{ ...note, work: "new", date: "2026-03-01" }, first])[0]
+      .cover,
+    undefined,
+  );
+  assert.equal(visits.length, 3);
+});

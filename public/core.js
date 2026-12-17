@@ -102,3 +102,22 @@ export function coveredPilot(p, sites) {
     )
   );
 }
+
+// The API returns newest submissions first. Keep that order for same-day ties.
+export function catalogueCards(visits, matches = () => true) {
+  const groups = new Map();
+  for (const visit of visits) {
+    const key = visit.site || visit.id;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(visit);
+  }
+  return Array.from(groups.values()).flatMap((group) => {
+    group.sort((a, b) => b.date.localeCompare(a.date));
+    const visit = group.find(matches);
+    if (!visit) return [];
+    const cover = visit.photos.length
+      ? visit
+      : group.find((x) => x.work === visit.work && x.photos.length);
+    return [{ visit, cover }];
+  });
+}
