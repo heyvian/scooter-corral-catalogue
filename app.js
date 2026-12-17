@@ -1,6 +1,10 @@
 import { imagery } from "./imagery.js";
 import { pilot, route } from "./pages.js";
 const pages = document.documentElement.hasAttribute("data-pages");
+// The owner-only field map uses same-origin GBFS and walking APIs, with a
+// personal on-device catalogue. The standard server view retains moderation.
+const field = !pages && new URLSearchParams(location.search).has("field");
+const personal = pages || field;
 import { distance, rank, decode } from "./core.js";
 const $ = (id) => document.getElementById(id),
   on = (id, fn) => ($(id).onclick = fn),
@@ -41,7 +45,7 @@ function toast(msg) {
   timer = setTimeout(() => ($("toast").hidden = true), 4200);
 }
 async function api(path, body, key) {
-  if (pages) {
+  if (pages || (field && path === "catalogue")) {
     if (path === "feeds") return [];
     if (path === "walk") return route(body);
     if (path === "catalogue")
@@ -121,7 +125,7 @@ const progress = JSON.parse(
       (!pages && localStorage.progress) ||
       "{}",
   ),
-  visited = (p) => progress[p.id] === "visited",
+  visited = (p) => ["visited", "missed", "no art"].includes(progress[p.id]),
   eligible = (p) => !visited(p) && progress[p.id] !== "skip";
 const save = () =>
   (localStorage.corralScoutProgress = JSON.stringify(progress));
@@ -130,7 +134,7 @@ function marker(m, p, click) {
     className: "",
     html:
       '<div class="pin ' +
-      (visited(p) ? "v " : "") +
+      (progress[p.id] === "missed" ? "missed " : visited(p) ? "v " : "") +
       (p.id === target?.id ? "focus" : "") +
       '"></div>',
     iconSize: [30, 30],
@@ -146,11 +150,82 @@ function marker(m, p, click) {
     .addTo(m)
     .on("click", () => (mode ? place(p) : click()));
 }
+function evidence(p) {
+  if (progress[p.id] === "missed") return "Couldn’t find";
+  if (progress[p.id] === "no art") return "No artwork";
+  if (progress[p.id] === "visited") return "Visited";
+  if (p.provider) return "Listed";
+  if (p.pilot || p.manual || p.lead) return "Suspected";
+  return "Recorded";
+}
+function drawStops(items) {
+  layer.clearLayers();
+  const groups = [];
+  for (const p of items) {
+    const point = map.latLngToLayerPoint(coord(p));
+    const existing = groups.find(
+      (g) =>
+        g.point.distanceTo(point) < 33 &&
+        p.id !== target?.id &&
+        g.stops[0].id !== target?.id,
+    );
+    if (existing) existing.stops.push(p);
+    else groups.push({ point, stops: [p] });
+  }
+  for (const { stops } of groups) {
+    const first = stops[0];
+    if (stops.length === 1) {
+      marker(layer, first, () => select(first));
+      continue;
+    }
+    const label = stops.length + " stops. Zoom in to explore.";
+    const icon = L.divIcon({
+      className: "cluster",
+      html: String(stops.length),
+      iconSize: [34, 34],
+    });
+    L.marker(coord(first), { icon, title: label, alt: label })
+      .addTo(layer)
+      .on("click", () => {
+        if (mode) return place(first);
+        if (map.getZoom() < 19)
+          return map.fitBounds(stops.map(coord), {
+            maxZoom: 19,
+            padding: [48, 48],
+          });
+        show(
+          "<h2>Choose a stop</h2>" +
+            stops
+              .map(
+                (p, i) =>
+                  '<button data-stop="' +
+                  i +
+                  '">' +
+                  title(p) +
+                  " · " +
+                  area(p) +
+                  "</button>",
+              )
+              .join(""),
+        );
+        $("modal")
+          .querySelectorAll("[data-stop]")
+          .forEach(
+            (b) =>
+              (b.onclick = () => {
+                dialog.close();
+                select(stops[b.dataset.stop]);
+              }),
+          );
+      });
+  }
+}
+map.on("zoomend", () => drawStops(visible()));
 function filtered() {
   return pins.filter(
     (p) =>
       (!central || p.central) &&
-      [p.title, p.area, p.corner]
+      [p.title, p.area, p.corner, evidence(p)]
         .join(" ")
         .toLowerCase()
         .includes($("search").value.trim().toLowerCase()),
@@ -158,7 +233,11 @@ function filtered() {
 }
 function visible() {
   return filtered().filter(
-    (p) => filter === "all" || visited(p) === (filter === "done"),
+    (p) =>
+      filter === "all" ||
+      (filter === "missing"
+        ? progress[p.id] === "missed"
+        : visited(p) === (filter === "done")),
   );
 }
 function render() {
@@ -169,15 +248,14 @@ function render() {
         (ordered.findIndex((p) => p.id === a.id) + 1 || Infinity) -
         (ordered.findIndex((p) => p.id === b.id) + 1 || Infinity),
     );
-  layer.clearLayers();
+  drawStops(items);
   $("count").textContent =
     items.length +
-    (pages ? " location" : " corral") +
+    (pages ? " location" : " stop") +
     (items.length === 1 ? "" : "s");
   $("list").innerHTML =
     items
       .map((p, i) => {
-        marker(layer, p, () => select(p));
         const d = ordered?.find((x) => x.id === p.id);
         return (
           '<button class="stop ' +
@@ -185,12 +263,22 @@ function render() {
           '" data-i="' +
           i +
           '"><span class="badge">' +
-          icon(visited(p) ? "check" : "map-pin") +
+          icon(
+            progress[p.id] === "missed"
+              ? "circle-help"
+              : visited(p)
+                ? "check"
+                : "map-pin",
+          ) +
           "</span><span><strong>" +
           title(p) +
           '</strong><span class="muted">' +
           area(p) +
-          (progress[p.id] ? " · " + progress[p.id] : "") +
+          " · " +
+          evidence(p) +
+          (["skip", "revisit"].includes(progress[p.id])
+            ? " · " + progress[p.id]
+            : "") +
           (d
             ? " · " +
               dist(d.metres ?? d.line) +
@@ -216,7 +304,7 @@ function render() {
         : pages
           ? "City data"
           : "Catalogue";
-  for (const k of ["all", "new", "done"])
+  for (const k of ["all", "new", "done", "missing"])
     $(k).classList.toggle("selected", k === filter);
   $("filters").classList.toggle("selected", central || priority);
   icons();
@@ -245,12 +333,15 @@ async function refresh() {
     try {
       live.push(...(await pilot()));
     } catch {
-      $("pilotNote").textContent =
-        "City locations unavailable. Tap the map to search any spot.";
+      $("pilotNote").firstChild.textContent = "Pilot locations unavailable.";
     }
   }
-  const initial = pages && !pins.length && !target && !origin;
-  pins = live;
+  if (personal) {
+    const leads = JSON.parse(localStorage.scoutLeads || "[]");
+    live.push(...leads);
+  }
+  const initial = !pins.length && !target && !origin;
+  pins = [...live];
   const sites = new Map();
   for (const v of catalog)
     if (!sites.has(v.site))
@@ -259,6 +350,17 @@ async function refresh() {
         id: v.site,
         central: /beltline/i.test(v.area) || /^17 ave/i.test(v.title),
       });
+  for (const p of pins) {
+    const site = sites.get(p.id);
+    if (site && p.provider)
+      Object.assign(site, {
+        provider: p.provider,
+        station_id: p.station_id,
+        name: p.name,
+        capacity: p.capacity,
+        central: p.central,
+      });
+  }
   pins = pins.filter((p) => !sites.has(p.id));
   pins.push(...sites.values());
   pins.sort((a, b) => a.title.localeCompare(b.title, "en", { numeric: true }));
@@ -272,6 +374,13 @@ async function refresh() {
   if (ordered) ordered = ordered.filter((o) => pins.some((p) => p.id === o.id));
   render();
   if (initial && pins.length) fit();
+  if (field) {
+    const listed = feeds.reduce((sum, f) => sum + f.pins.length, 0);
+    $("fieldNote").textContent =
+      feeds.some((f) => f.error || f.stale) || !feeds.length
+        ? listed + " listings · Check feeds for availability."
+        : listed + " operator listings across Calgary. Verify each on foot.";
+  }
 }
 on("source", () =>
   pages
@@ -312,7 +421,7 @@ function change() {
     fit();
   }
 }
-for (const k of ["all", "new", "done"])
+for (const k of ["all", "new", "done", "missing"])
   on(k, () => {
     filter = k;
     change();
@@ -460,6 +569,15 @@ function place({ lat, lon }) {
   const kind = mode;
   $("cancel").click();
   if (kind === "origin") setOrigin({ lat, lon });
+  else if (personal)
+    select({
+      id: crypto.randomUUID(),
+      lat,
+      lon,
+      title: "Map location",
+      area: "Calgary",
+      manual: true,
+    });
   else capture({ id: crypto.randomUUID(), lat, lon });
 }
 map.on("click", (e) => {
@@ -516,6 +634,59 @@ function clearTarget() {
   $("nearest").innerHTML = icon("navigation") + "Find nearest unvisited";
   map.invalidateSize();
 }
+function saveLead(p) {
+  show(
+    '<h2>Suspected corral</h2><p>Save a location to check on your next walk. This lead stays in this browser.</p><form id="leadForm">' +
+      input("street", "Street and corner", "", "required maxlength=100") +
+      input("area", "Neighbourhood", "", "maxlength=60") +
+      '<button class="primary">Save for later</button></form>',
+  );
+  $("leadForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    if (!f.street.value.trim()) return;
+    const title = f.street.value.trim(),
+      area = f.area.value.trim();
+    const lead = {
+      id: p.id,
+      title,
+      area,
+      lat: p.lat,
+      lon: p.lon,
+      lead: true,
+      central: /beltline/i.test(area) || /^17 ave/i.test(title),
+    };
+    localStorage.scoutLeads = JSON.stringify([
+      ...JSON.parse(localStorage.scoutLeads || "[]"),
+      lead,
+    ]);
+    dialog.close();
+    clearTarget();
+    filter = "all";
+    central = false;
+    $("search").value = "";
+    await refresh();
+    toast("Saved as suspected · Ready to visit");
+  };
+}
+async function missed(p) {
+  const btn = $("miss");
+  btn.disabled = true;
+  try {
+    await db("put", {
+      id: crypto.randomUUID(),
+      ref: p.id,
+      state: "private",
+      status: "Couldn’t find corral",
+      date: new Date().toLocaleDateString("sv-SE"),
+    });
+  } catch {
+    btn.disabled = false;
+    return toast("Could not save. Check device storage.");
+  }
+  progressFor(p, "missed");
+  toast("Saved in Field log · Pin kept for a revisit");
+}
 function progressFor(p, state) {
   const old = progress[p.id];
   progress[p.id] = state;
@@ -532,6 +703,8 @@ async function select(p, fallback = false) {
   $("detail").hidden = false;
   $("detail").innerHTML =
     '<div class="row"><strong>' +
+    evidence(p) +
+    " · " +
     area(p) +
     '<span id="accuracy"></span></strong><button id="dismiss" aria-label="Close stop">' +
     icon("x") +
@@ -545,7 +718,7 @@ async function select(p, fallback = false) {
       : '<button id="start">Get walking directions</button>') +
     '</div></div><button class="primary" id="record">' +
     icon("camera") +
-    'Record visit</button><div class="row"><button id="skip">Skip</button><button id="revisit">Revisit</button><button id="other">Alternatives</button></div>';
+    'Record visit</button><button id="miss">Couldn’t find corral</button><div class="row"><button id="skip">Skip</button><button id="revisit">Revisit</button><button id="other">Alternatives</button></div>';
   if (gps != null)
     $("accuracy").textContent =
       " · " + $("message").firstChild.textContent.replace("GPS accuracy ", "");
@@ -557,6 +730,10 @@ async function select(p, fallback = false) {
   on("imagery", () => imagery(p, show));
   if (origin) $("directions").style.flexBasis = "100%";
   on("record", () => capture(p));
+  if (personal && p.manual) {
+    $("miss").textContent = "Save suspected corral";
+    on("miss", () => saveLead(p));
+  } else on("miss", () => missed(p));
   on("skip", () => progressFor(p, "skip"));
   on("revisit", () => {
     progress[p.id] = "revisit";
@@ -631,7 +808,10 @@ async function select(p, fallback = false) {
   }
 }
 const store = new Promise((resolve, reject) => {
-  const req = indexedDB.open(pages ? "corral-scout-pages" : "scout", 1);
+  const req = indexedDB.open(
+    field ? "scout-personal" : pages ? "corral-scout-pages" : "scout",
+    1,
+  );
   req.onupgradeneeded = () =>
     req.result.createObjectStore("entries", { keyPath: "id" });
   req.onsuccess = () => resolve(req.result);
@@ -682,8 +862,8 @@ async function capture(p, draft) {
       photos: [],
       lat: p.lat,
       lon: p.lon,
-      title: p.site ? p.title : "",
-      area: p.site ? p.area : "",
+      title: p.site || p.lead ? p.title : "",
+      area: p.site || p.lead ? p.area : "",
       date: new Date().toLocaleDateString("sv-SE"),
     };
   show(
@@ -721,7 +901,9 @@ async function capture(p, draft) {
       input("notes", "Private notes for curator", d.notes) +
       '<label><span><input required type="checkbox" name="consent"> I confirm this location and have permission to share these photos.</span></label><p id="saveState">Drafts stay on this device.</p><button class="primary" id="submit">Save visit</button></form>',
   );
-  if (pages) {
+  if (personal) {
+    $("visit").artist.parentElement.firstChild.textContent =
+      "Artist or signature (optional)";
     $("modal").querySelector("p").textContent =
       "Confirm the location. Photos and notes stay in this browser.";
     $("visit").consent.parentElement.lastChild.textContent =
@@ -808,7 +990,7 @@ async function capture(p, draft) {
     if (!within(d))
       return ($("saveState").textContent = "Check Calgary coordinates");
     $("submit").disabled = true;
-    d.state = pages ? "local" : "pending";
+    d.state = personal ? "local" : "pending";
     try {
       await db("put", d);
     } catch {
@@ -818,12 +1000,19 @@ async function capture(p, draft) {
     }
     editing = null;
     dialog.close();
-    if (pages) {
+    if (personal) {
       catalog = await api("catalogue");
       await refresh();
     }
     tab("explore");
-    progressFor(p, "visited");
+    progressFor(
+      p,
+      d.status === statuses[2]
+        ? "missed"
+        : d.status === statuses[1]
+          ? "no art"
+          : "visited",
+    );
     toast("Visit saved on this device");
     sync();
   };
@@ -831,7 +1020,7 @@ async function capture(p, draft) {
 let syncing = false,
   editing;
 async function sync() {
-  if (pages || syncing || !navigator.onLine) return;
+  if (personal || syncing || !navigator.onLine) return;
   syncing = true;
   try {
     for (const d of await db("getAll")) {
@@ -874,7 +1063,11 @@ async function log() {
       .map(
         (d, i) =>
           '<div class="card"><strong>' +
-          esc(d.title || "Untitled visit") +
+          esc(
+            d.title ||
+              pins.find((p) => p.id === d.ref)?.title ||
+              (d.state === "private" ? "Missed stop" : "Untitled visit"),
+          ) +
           "</strong><p>" +
           esc(d.date) +
           " · " +
@@ -917,7 +1110,7 @@ async function log() {
         select(pins.find((p) => p.id === b.dataset.ref));
       }),
   );
-  if (pages) {
+  if (personal) {
     $("admin").hidden = $("retry").hidden = true;
     $("page").querySelector("p").textContent =
       "Visits and photos are saved only in this browser. View them in Catalogue.";
@@ -948,9 +1141,9 @@ async function log() {
 }
 const photo = (id, desc, small = false) =>
   '<img loading="lazy" src="' +
-  (pages ? "data:image/jpeg;base64," : "/photo/") +
+  (personal ? "data:image/jpeg;base64," : "/photo/") +
   id +
-  (!pages && small ? "?small=1" : "") +
+  (!personal && small ? "?small=1" : "") +
   '" alt="' +
   esc(desc) +
   '">';
@@ -980,7 +1173,10 @@ function openEntry(v, site = false) {
             '<section class="stack"><a href="#art/' +
             x.work +
             '">' +
-            esc(x.artists || "Unknown artist") +
+            esc(
+              x.artists ||
+                (x.artist ? x.artist + " (unverified)" : "Unknown artist"),
+            ) +
             "</a><p>" +
             x.date +
             " · " +
@@ -999,7 +1195,7 @@ function openEntry(v, site = false) {
       '">Site history</a><button id="sitePhotos">Nearby photos</button><button id="report">Suggest credit, correction or removal</button>',
   );
   on("sitePhotos", () => imagery(v, show));
-  $("report").hidden = pages;
+  $("report").hidden = personal;
   on("report", () => report(v.work));
 }
 function report(work = "") {
@@ -1020,7 +1216,7 @@ function report(work = "") {
 async function gallery() {
   $("page").innerHTML =
     '<div class="row"><h1>Art catalogue</h1><button id="switch">Map view</button></div><div class="tools"><input type="search" id="query" placeholder="Artist, street, neighbourhood or description"></div><div class="row"><label><span><input type="checkbox" id="unknown"> Unknown artist</span></label><label>Seen on<input type="date" id="date"></label><button id="contact">Contact curator</button></div><div id="results"></div>';
-  if (pages) {
+  if (personal) {
     $("contact").hidden = true;
     $("page").querySelector("h1").textContent = "My catalogue";
   }
@@ -1030,7 +1226,13 @@ async function gallery() {
       (v) =>
         (!$("unknown").checked || !v.artists) &&
         (!$("date").value || v.date === $("date").value) &&
-        [v.title, v.area, v.artists || "Unknown artist", v.description]
+        [
+          v.title,
+          v.area,
+          v.artists || "Unknown artist",
+          v.description,
+          v.artist,
+        ]
           .join(" ")
           .toLowerCase()
           .includes($("query").value.toLowerCase()),
@@ -1038,11 +1240,11 @@ async function gallery() {
     $("results").innerHTML = !rows.length
       ? '<div class="card"><h3>' +
         (!catalog.length
-          ? pages
+          ? personal
             ? "No saved visits yet"
             : "No approved observations yet"
           : "No matches") +
-        (pages
+        (personal
           ? "</h3><p>Record a visit from the map to add photos on this device.</p></div>"
           : "</h3><p>Reviewed photographs and site histories appear here.</p></div>")
       : mapped
@@ -1058,7 +1260,10 @@ async function gallery() {
                 "<strong>" +
                 title(v) +
                 "</strong><p>" +
-                esc(v.artists || "Unknown artist") +
+                esc(
+                  v.artists ||
+                    (v.artist ? v.artist + " (unverified)" : "Unknown artist"),
+                ) +
                 " · " +
                 v.date +
                 "</p></button>",
@@ -1241,21 +1446,65 @@ async function queue(key) {
 }
 on("help", () => {
   show(
-    '<h2>Corral Scout</h2><p>Explore Calgary’s scooter corrals. Select a pin or find the nearest unvisited stop. Orange marks unvisited stops and green marks your visits.</p><p>Tap the crosshair to set a starting point. Routes send coordinates to Valhalla. Use Add corral to document an unmarked location. Private drafts remain in this browser.</p><button id="sources">Data sources</button><button id="contactUs">Corrections and removals</button>',
+    '<h2>Corral Scout</h2><p>Explore Calgary’s scooter corrals. Select a pin or find the nearest unvisited stop. Orange marks unvisited stops and green marks your visits.</p><p>A number groups nearby stops. Tap to zoom in. Missed stops stay on the map and are excluded from unvisited walks until you choose Revisit. Tap the crosshair to set a starting point. Routes send coordinates to Valhalla. Use Add corral to document an unmarked location. Private drafts remain in this browser.</p><button id="sources">Data sources</button><button id="contactUs">Corrections and removals</button>',
   );
   on("sources", () => $("source").click());
-  if (pages) $("contactUs").hidden = true;
+  if (personal) $("contactUs").hidden = true;
+  if (pages && localStorage.scoutFieldHost) {
+    $("modal").insertAdjacentHTML(
+      "beforeend",
+      '<button id="forgetField">Forget private map link</button>',
+    );
+    on("forgetField", () => {
+      delete localStorage.scoutFieldHost;
+      dialog.close();
+    });
+  }
   on("contactUs", () => report());
 });
 icons();
+if (field) {
+  document.querySelector(".hero h1").textContent = "All Calgary";
+  $("nearest").insertAdjacentHTML(
+    "afterend",
+    '<p id="fieldNote">Checking citywide listings…</p>',
+  );
+}
 if (pages) {
   document.querySelector(".hero h1").textContent = "Explore Calgary";
   $("all").textContent = "All stops";
   $("search").placeholder = "Search locations";
   $("nearest").insertAdjacentHTML(
     "afterend",
-    '<p id="pilotNote">Explore unverified 17 Ave pilot intersections or tap any map spot for nearby photos. Visits stay on this device.</p>',
+    '<div id="pilotNote">17 Ave pilot · Suspected only <button class="link" id="fieldLink">All Calgary →</button></div>',
   );
+}
+if (pages) {
+  // A personal field URL is never included in the public build or sent to GitHub.
+  const validHost = (host) =>
+    /^[a-z0-9]+--3000--preview[.]chatgpt[.]site$/.test(host);
+  const incoming = new URLSearchParams(location.hash.slice(1)).get("field");
+  if (validHost(incoming)) {
+    localStorage.scoutFieldHost = incoming;
+    history.replaceState(null, "", location.pathname);
+  }
+  const openMap = (host) => location.assign("https://" + host + "/?field");
+  on("fieldLink", () => {
+    const host = localStorage.scoutFieldHost;
+    if (validHost(host)) return openMap(host);
+    show(
+      '<h2>All Calgary</h2><p>The public map shows suspected pilot intersections. Live citywide listings require access to your private field map. Visits stay in the browser where you record them.</p><form id="connect"><label>Private map URL<input required name="url" type="url" placeholder="https://…--3000--preview.chatgpt.site/"></label><p id="invalid"></p><button class="primary">Open field map</button></form>',
+    );
+    $("connect").onsubmit = (e) => {
+      e.preventDefault();
+      const url = new URL(e.target.url.value);
+      if (url.protocol !== "https:" || !validHost(url.hostname))
+        return ($("invalid").textContent =
+          "Enter a private Cloud preview URL for port 3000.");
+      localStorage.scoutFieldHost = url.hostname;
+      openMap(url.hostname);
+    };
+  });
 }
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js");
 api("catalogue")

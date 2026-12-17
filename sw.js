@@ -1,4 +1,4 @@
-const version = "corral-scout-4";
+const version = "corral-scout-5";
 const files = [
   "/",
   "/app.js",
