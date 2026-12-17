@@ -1329,16 +1329,24 @@ function openEntry(v, site = false) {
       '<button id="hideVisit">Hide visit · owner</button>',
     );
     on("hideVisit", async () => {
-      const key = prompt("Owner key to hide this visit and its photos");
-      if (!key) return;
-      try {
-        await request("moderate", { id: v.id, publish: false }, key.trim());
-        dialog.close();
-        await reloadShared();
-        tab("gallery");
-      } catch (err) {
-        alert(err.message);
-      }
+      show(
+        '<h2>Hide this visit and its photos?</h2><form id="hideForm">' +
+          keyField().replace("Submission key", "Owner key") +
+          '<button>Hide from everyone</button><span id="hideError"></span></form>',
+      );
+      $("hideForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const key = $("accessKey").value;
+        if (!key) return;
+        try {
+          await request("moderate", { id: v.id, publish: false }, key.trim());
+          dialog.close();
+          await reloadShared();
+          tab("gallery");
+        } catch (err) {
+          $("hideError").textContent = err.message;
+        }
+      };
     });
   }
   on("report", () => report(v.work));
