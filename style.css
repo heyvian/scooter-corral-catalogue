@@ -818,3 +818,38 @@ a,
 #visit .stack {
   grid-template-columns: minmax(0, 1fr);
 }
+#pinEditor {
+  height: clamp(235px, 38dvh, 390px);
+  border-radius: 14px;
+  isolation: isolate;
+  width: 100%;
+  min-width: 0;
+}
+#pinEditor .moveHandle {
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  cursor: grab;
+}
+#pinEditor .moveHandle:active {
+  cursor: grabbing;
+}
+#pinEditor .pin {
+  width: 34px;
+  height: 34px;
+}
+#pinPosition {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+#pinStatus:empty {
+  display: none;
+}
+#savePin:disabled {
+  opacity: 0.5;
+}
+#moveForm input,
+#moveForm label,
+#moveForm {
+  min-width: 0;
+}
