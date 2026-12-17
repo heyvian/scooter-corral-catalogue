@@ -20,8 +20,9 @@ import {
   decode,
   sharedVisit,
   walkState,
+  catalogueCards,
   coveredPilot,
-} from "./core.js?v=ca049f49c16d";
+} from "./core.js?v=2a4714f910e2";
 const $ = (id) => document.getElementById(id),
   on = (id, fn) => ($(id).onclick = fn),
   icons = () => lucide.createIcons(),
@@ -309,6 +310,21 @@ function drawStops(items) {
       });
   }
 }
+function checkSelectedPin() {
+  const button = $("returnToPin");
+  if (!button || !target || view !== "explore") return;
+  const point = map.latLngToContainerPoint(coord(target));
+  const size = map.getSize();
+  const top =
+    $("detail").getBoundingClientRect().top -
+    $("map").getBoundingClientRect().top;
+  button.hidden =
+    point.x >= 0 &&
+    point.x <= size.x &&
+    point.y >= 0 &&
+    point.y <= Math.min(size.y, top > 0 ? top : size.y);
+}
+map.on("moveend resize", checkSelectedPin);
 map.on("zoomend", () => drawStops(visible()));
 function filtered() {
   return pins.filter(
@@ -853,7 +869,15 @@ async function select(p, fallback = false) {
       maxZoom: 17,
       animate: false,
     });
+  $("detail")
+    .querySelector("h2")
+    .insertAdjacentHTML(
+      "afterend",
+      '<button hidden id="returnToPin">Selected pin off screen · Show pin</button>',
+    );
+  on("returnToPin", () => frame([coord(p)]));
   frame([coord(p)]);
+  checkSelectedPin();
   if (p.provider) {
     const info = document.createElement("details");
     info.innerHTML =
@@ -940,8 +964,11 @@ async function compress(file, inspect) {
   canvas.width = img.width * scale;
   canvas.height = img.height * scale;
   canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-  img.close();
-  if (inspect) await inspect(canvas);
+  try {
+    if (inspect) await inspect(canvas, img);
+  } finally {
+    img.close();
+  }
   return canvas.toDataURL("image/jpeg", 0.86).split(",")[1];
 }
 async function capture(p, draft) {
@@ -978,7 +1005,7 @@ async function capture(p, draft) {
       icon("images") +
       'Gallery</button></div><input type="file" accept="image/*" capture="environment" hidden id="snap"><input type="file" accept="image/*" multiple hidden id="files"><div id="previews" class="stack"></div>' +
       (personal
-        ? '<div id="checks" aria-live="polite"></div>' +
+        ? '<div class="row"><button type="button" id="original">Choose original file</button><button type="button" id="qrOnly">Scan QR close-up</button></div><input type="file" hidden multiple id="originalFiles"><input type="file" hidden accept="image/*" capture="environment" id="qrInput"><p id="qrResult" role="status"></p><div id="checks" aria-live="polite"></div>' +
           keyField() +
           "<details><summary>Optional details &amp; coordinates</summary>"
         : "") +
@@ -1004,7 +1031,7 @@ async function capture(p, draft) {
   );
   if (personal) {
     $("modal").querySelector("p").textContent =
-      "Add up to six photos or just report what you found. We check photo GPS against this pin and look for artist QR codes.";
+      "Add up to six photos. For GPS, choose the original camera file from Files. Some galleries remove location. QR close-ups are scanned without attaching them.";
     $("visit").elements.title.required = false;
     $("visit").elements.title.parentElement.firstChild.textContent =
       "Street or title (optional)";
@@ -1069,9 +1096,40 @@ async function capture(p, draft) {
       );
   }
   previews();
+  if (personal) {
+    on("qrOnly", () => $("qrInput").click());
+    $("qrInput").onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const result = $("qrResult");
+      result.textContent = "Scanning QR…";
+      $("submit").disabled = true;
+      try {
+        await compress(file, async (canvas, img) => {
+          const g = await (await import("./scan.js?v=76cf4736d42c")).scan(file, canvas, img);
+          result.textContent = g.artist
+            ? "QR artist suggestion: " + g.artist
+            : g.qr
+              ? "QR found without artist details."
+              : "No readable QR. Fill the frame with the code and its border.";
+          if (g.artist && !form.artist.value) {
+            form.artist.value = g.artist;
+            form.querySelector("details").open = true;
+            await persist();
+          }
+        });
+      } catch {
+        result.textContent = "Couldn’t scan that file. Try a JPEG.";
+      } finally {
+        e.target.value = "";
+        $("submit").disabled = false;
+      }
+    };
+  }
   for (const [btn, file] of [
     ["camera", "snap"],
     ["upload", "files"],
+    ...(personal ? [["original", "originalFiles"]] : []),
   ]) {
     on(btn, () => $(file).click());
     $(file).onchange = async (e) => {
@@ -1087,13 +1145,13 @@ async function capture(p, draft) {
             await compress(
               f,
               personal
-                ? async (canvas) => {
+                ? async (canvas, img) => {
                     const line = document.createElement("p");
                     $("checks").append(line);
                     try {
                       const g = await (
-                        await import("./scan.js?v=0a151ca935f4")
-                      ).scan(f, canvas);
+                        await import("./scan.js?v=76cf4736d42c")
+                      ).scan(f, canvas, img);
                       const metres = Math.round(
                         distance(
                           { lat: +form.lat.value, lon: +form.lon.value },
@@ -1102,12 +1160,17 @@ async function capture(p, draft) {
                       );
                       line.textContent =
                         (!Number.isFinite(metres)
-                          ? "No GPS · using pin"
+                          ? g.unreadable
+                            ? "Metadata unavailable · using pin"
+                            : "No GPS in this copy · using pin"
                           : !within(g)
                             ? "Outside Calgary · check pin"
                             : (metres > 35 ? "Check location · " : "") +
                               metres +
-                              " m from pin") +
+                              " m from pin · " +
+                              g.lat.toFixed(6) +
+                              ", " +
+                              g.lon.toFixed(6)) +
                         (g.artist
                           ? " · QR artist suggestion: " + g.artist
                           : g.qr
@@ -1351,7 +1414,7 @@ async function log() {
       );
     on("moveFromLog", choosePin);
     $("page").querySelector("p").textContent =
-      "Shared visits are visible to everyone. Drafts and personal walk progress stay on this device.";
+      "Each shared submission appears here. The catalogue groups them by corral. Drafts and personal walk progress stay on this device.";
     const shared = catalog
       .filter(sharedVisit)
       .sort((a, b) => b.date.localeCompare(a.date));
@@ -1528,6 +1591,7 @@ function openEntry(v, site = false) {
   const rows = catalog.filter((x) =>
     site ? x.site === v.site : x.work === v.work,
   );
+  if (personal) rows.sort((a, b) => b.date.localeCompare(a.date));
   history.replaceState(
     null,
     "",
@@ -1582,30 +1646,38 @@ function openEntry(v, site = false) {
       );
     on("moveVisit", () => movePin(v));
     on("morePhotos", () => capture({ ...v, id: v.site }));
-    $("report").insertAdjacentHTML(
-      "beforebegin",
-      '<button id="hideVisit">Hide visit · owner</button>',
-    );
-    on("hideVisit", async () => {
-      show(
-        '<h2>Hide this visit and its photos?</h2><form id="hideForm">' +
-          keyField().replace("Submission key", "Owner key") +
-          '<button>Hide from everyone</button><span id="hideError"></span></form>',
-      );
-      $("hideForm").onsubmit = async (e) => {
-        e.preventDefault();
-        const key = $("accessKey").value;
-        if (!key) return;
-        try {
-          await request("moderate", { id: v.id, publish: false }, key.trim());
-          dialog.close();
-          await reloadShared();
-          tab("gallery");
-        } catch (err) {
-          $("hideError").textContent = err.message;
-        }
-      };
-    });
+    $("modal")
+      .querySelectorAll("section.stack")
+      .forEach((section, i) => {
+        const button = document.createElement("button");
+        button.textContent = "Hide this submission · owner";
+        section.append(button);
+        button.onclick = async () => {
+          const entry = rows[i];
+          show(
+            '<h2>Hide this visit and its photos?</h2><form id="hideForm">' +
+              keyField().replace("Submission key", "Owner key") +
+              '<button>Hide from everyone</button><span id="hideError"></span></form>',
+          );
+          $("hideForm").onsubmit = async (e) => {
+            e.preventDefault();
+            const key = $("accessKey").value;
+            if (!key) return;
+            try {
+              await request(
+                "moderate",
+                { id: entry.id, publish: false },
+                key.trim(),
+              );
+              dialog.close();
+              await reloadShared();
+              tab("gallery");
+            } catch (err) {
+              $("hideError").textContent = err.message;
+            }
+          };
+        };
+      });
   }
   on("report", () => report(v.work));
 }
@@ -1638,21 +1710,17 @@ async function gallery() {
   }
   let mapped = false;
   function draw() {
-    const rows = catalog.filter(
-      (v) =>
-        (!$("unknown").checked || !v.artists) &&
-        (!$("date").value || v.date === $("date").value) &&
-        [
-          v.title,
-          v.area,
-          v.artists || "Unknown artist",
-          v.description,
-          v.artist,
-        ]
-          .join(" ")
-          .toLowerCase()
-          .includes($("query").value.toLowerCase()),
-    );
+    const matches = (v) =>
+      (!$("unknown").checked || !v.artists) &&
+      (!$("date").value || v.date === $("date").value) &&
+      [v.title, v.area, v.artists || "Unknown artist", v.description, v.artist]
+        .join(" ")
+        .toLowerCase()
+        .includes($("query").value.toLowerCase());
+    const cards = personal
+      ? catalogueCards(catalog, matches)
+      : catalog.filter(matches).map((visit) => ({ visit, cover: visit }));
+    const rows = cards.map((c) => c.visit);
     $("results").innerHTML = !rows.length
       ? '<div class="card"><h3>' +
         (!catalog.length
@@ -1666,12 +1734,12 @@ async function gallery() {
       : mapped
         ? '<div id="artmap"></div>'
         : '<div class="grid">' +
-          rows
+          cards
             .map(
-              (v) =>
+              ({ visit: v, cover }) =>
                 '<button class="card">' +
-                (v.photos.length
-                  ? photo(v.photos[0], v.description, true)
+                (cover?.photos.length
+                  ? photo(cover.photos[0], cover.description, true)
                   : esc(v.status)) +
                 "<strong>" +
                 title(v) +
@@ -1693,7 +1761,7 @@ async function gallery() {
     } else
       $("results")
         .querySelectorAll("button")
-        .forEach((b, i) => (b.onclick = () => openEntry(rows[i])));
+        .forEach((b, i) => (b.onclick = () => openEntry(rows[i], personal)));
   }
   on("switch", () => {
     mapped = !mapped;
@@ -1717,6 +1785,10 @@ function permalink() {
     ? ["move", new URLSearchParams(location.search).get("site")]
     : location.hash.slice(1).split("/");
   if (editorPage) history.replaceState(null, "", "./?map=11");
+  if (personal && type === "catalogue") {
+    tab("gallery");
+    return;
+  }
   if (personal && type === "move") {
     const v = catalog.find((v) => v.site === id);
     if (v) movePin(v);
