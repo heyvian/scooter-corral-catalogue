@@ -1,4 +1,4 @@
-import { imagery, streetSearch } from "./imagery.js?v=dcd4e3523815";
+import { imagery, streetSearch } from "./imagery.js?v=f788e6e3c78b";
 import { pilot, route } from "./pages.js?v=2fb310b33faa";
 const pages = document.documentElement.hasAttribute("data-pages");
 import { root, keyField, request, submit, manage } from "./community.js?v=bf224b751fb7";
@@ -855,7 +855,8 @@ async function select(p, fallback = false) {
     clearTarget();
     render();
   });
-  on("imagery", () => imagery(p, show));
+  const openStreet = () => streetSearch(p, show, () => capture(p));
+  on("imagery", () => imagery(p, show, openStreet));
   $("detail")
     .querySelector(".stopActions")
     .insertAdjacentHTML(
@@ -864,7 +865,7 @@ async function select(p, fallback = false) {
         icon("scan-eye") +
         "Search Street View</button>",
     );
-  on("streetView", () => streetSearch(p, show, () => capture(p)));
+  on("streetView", openStreet);
   if (origin) $("directions").style.flexBasis = "100%";
   if (personal) $("record").innerHTML = icon("camera") + "Add photos or visit";
   on("record", () => capture(p));
@@ -1687,14 +1688,14 @@ function openEntry(v, site = false) {
       v.site +
       '">Site history</a><button id="sitePhotos">Nearby photos</button><button id="report">Suggest credit, correction or removal</button>',
   );
-  on("sitePhotos", () => imagery(v, show));
+  const openStreet = () =>
+    streetSearch(v, show, () => capture({ ...v, id: v.site }));
+  on("sitePhotos", () => imagery(v, show, openStreet));
   $("sitePhotos").insertAdjacentHTML(
     "beforebegin",
     '<button id="siteStreetView">Search Street View</button>',
   );
-  on("siteStreetView", () =>
-    streetSearch(v, show, () => capture({ ...v, id: v.site })),
-  );
+  on("siteStreetView", openStreet);
   $("report").hidden = personal;
   if (personal) {
     $("modal")
