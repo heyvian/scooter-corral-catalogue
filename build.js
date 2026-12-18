@@ -59,3 +59,10 @@ const html = readFileSync("public/index.html", "utf8")
 for (const page of ["index.html", "move.html"])
   writeFileSync(root + page, html);
 writeFileSync(root + ".nojekyll", "");
+const sw = readFileSync("public/sw.js", "utf8")
+  .replace('"/",', '"/", "/index.html", "/move.html",')
+  .replace(
+    "corral-scout-18",
+    "corral-scout-18" + parseInt(revision("index.html"), 16),
+  );
+writeFileSync(root + "sw.js", sw);

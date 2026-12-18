@@ -266,3 +266,62 @@ test("only dated project panoramas, newest first then nearest", () => {
   );
   assert.deepEqual(datedViews(pin, undefined), []);
 });
+
+import { photoOptions, needsPhoto, segmentDistance } from "./public/core.js";
+import { submit } from "./public/community.js";
+test("Opposite corners and missing GPS require a choice", () => {
+  const a = { lat: 51, lon: -114 },
+    b = { lat: 51.0002, lon: -114 };
+  assert.equal(photoOptions([a, b], {}).suggestion, null);
+  assert.equal(photoOptions([a, b], { ...a, lat: 51.0001 }).suggestion, null);
+  assert.equal(photoOptions([b, a], a).suggestion, a);
+  assert.equal(segmentDistance(a, [51, -114.01], [51, -113.99]), 0);
+});
+test("Only recent field photos cover the current artwork", () => {
+  const p = {
+    id: "one",
+    site: "one",
+    status: "Artwork present",
+    work: "work",
+    date: "2025-10-15",
+    photos: ["one"],
+  };
+  const need = (changes) =>
+    needsPhoto(p, [{ ...p, ...changes }], Date.parse("2026-03-01"));
+  assert.equal(need({}), false);
+  for (const changes of [
+    { source: "remote" },
+    { work: "prev" },
+    { photos: [] },
+    { date: "2024-09-02" },
+  ])
+    assert.equal(need(changes), true);
+});
+test("Failed matrix subsets keep known routes and exclusions", async () => {
+  const a = { lat: 51, lon: -114 };
+  const result = await rank(
+    a,
+    Array.from({ length: 36 }, (_, id) => ({ ...a, id })),
+    async (_, g) => {
+      if (g.length < 35) throw Error();
+      return g.map((p) => (p.id ? 1 : null));
+    },
+  );
+  assert.equal(result.length, 35);
+  assert.equal(result[0].metres, 1000);
+  assert.equal(result.at(-1).id, 35);
+});
+test("Never accept a stale upload receipt or wrong count", async (t) => {
+  const d = { id: "id", photos: ["a", "b"] };
+  let count = 2,
+    receipt;
+  t.mock.method(globalThis, "fetch", async (_, opts) => {
+    const { createHash } = await import("node:crypto");
+    receipt ??= createHash("sha256").update(opts.body).digest("hex");
+    return Response.json({ id: "id", receipt, count, state: "public" });
+  });
+  await submit(d, "");
+  await assert.rejects(submit({ ...d, photos: ["c", "b"] }, ""));
+  count = 1;
+  await assert.rejects(submit(d, ""));
+});

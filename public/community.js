@@ -23,45 +23,51 @@ export async function request(path, body, key = "") {
   }
   const data = await r.json().catch(() => null);
   if (!r.ok || !data)
-    throw Error(data?.error || "Request failed. Try fewer photos or retry.");
+    throw Object.assign(
+      Error(data?.error || "Request failed. Try fewer photos or retry."),
+      { status: r.status },
+    );
   if (key && /^[a-f0-9]{40,64}$/.test(key)) current = key;
   return data;
 }
-export function submit(d, key) {
-  const {
-    id,
-    lat,
-    lon,
-    date,
-    status,
-    photos,
-    site,
-    work,
-    title,
-    area,
-    credit,
-    artist,
-    description,
-  } = d;
-  return request(
-    "submit",
-    {
-      id,
-      lat,
-      lon,
-      date,
-      status,
-      photos,
-      site,
-      work,
-      title,
-      area,
-      credit,
-      artist,
-      description,
-    },
-    key.trim(),
+export async function submit(d, key) {
+  const body = Object.fromEntries(
+    [
+      "id",
+      "lat",
+      "lon",
+      "date",
+      "status",
+      "photos",
+      "site",
+      "work",
+      "title",
+      "area",
+      "credit",
+      "artist",
+      "description",
+      "source",
+    ].map((k) => [k, d[k]]),
   );
+  const json = JSON.stringify(body);
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(json),
+  );
+  const receipt = Array.from(new Uint8Array(digest), (n) =>
+    n.toString(16).padStart(2, "0"),
+  ).join("");
+  const reply = await request("submit", JSON.parse(json), key.trim());
+  if (
+    reply.receipt !== receipt ||
+    reply.id !== d.id ||
+    reply.count !== d.photos.length ||
+    !["public", "review", "hidden"].includes(reply.state)
+  )
+    throw Error(
+      "Couldn’t confirm every photo. Your draft is saved. Retry without editing.",
+    );
+  return reply;
 }
 export function manage({ show, esc, $, toast, refresh }) {
   show(
@@ -86,7 +92,11 @@ export function manage({ show, esc, $, toast, refresh }) {
       }
     };
     const draw = async () => {
-      const { keys, queue } = await request("review", undefined, key);
+      const {
+        keys,
+        queue,
+        messages = [],
+      } = await request("review", undefined, key);
       show(
         '<h2>Contributor keys</h2><p>Keep your owner key private. Revoking a key leaves its photos in place.</p><form id="issue"><label>Name<input maxlength="60" name="label" placeholder="Friend"></label><label>Access<select name="tier"><option value="trusted">Trusted · publish immediately</option><option value="review">Review · approve before publishing</option></select></label><button class="primary">Create key</button></form><div id="issued"></div><p id="keyError"></p>' +
           keys
@@ -128,6 +138,21 @@ export function manage({ show, esc, $, toast, refresh }) {
               }
             })),
       );
+      for (const m of messages) {
+        const card = document.createElement("section");
+        card.innerHTML =
+          "<strong>Correction · " +
+          esc(m.subject) +
+          "</strong><p>" +
+          esc(m.note) +
+          "</p><button>Resolve</button>";
+        card.querySelector("button").onclick = () =>
+          action(async () => {
+            await request("resolve", { id: m.id }, key);
+            card.remove();
+          });
+        $("queue").append(card);
+      }
       for (const v of queue) {
         const card = document.createElement("section");
         card.className = "stack";
@@ -160,6 +185,7 @@ export function manage({ show, esc, $, toast, refresh }) {
           img.style.width = "100%";
           img.onload = () => URL.revokeObjectURL(img.src);
           img.src = URL.createObjectURL(await r.blob());
+          await img.decode();
           card.insertBefore(img, card.lastChild);
         }
         buttons[0].disabled = false;

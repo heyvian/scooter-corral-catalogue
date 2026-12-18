@@ -1,4 +1,4 @@
-import { gps } from "exifr";
+import { gps, parse } from "exifr";
 import jsQR from "jsqr";
 function artist(text) {
   try {
@@ -130,4 +130,16 @@ export async function scan(file, canvas, original = canvas) {
     artist: code ? artist(code)?.trim().slice(0, 100) : "",
     qr: !!code,
   };
+}
+
+export async function walkInfo(file) {
+  const position = await locationFromFile(file);
+  const tags = await parse(await file.arrayBuffer(), {
+    pick: ["DateTimeOriginal"],
+    reviveValues: false,
+  }).catch(() => null);
+  const date = String(tags?.DateTimeOriginal || "").match(
+    /^(\d{4})[:-](\d\d)[:-](\d\d)/,
+  );
+  return { position, date: date?.slice(1).join("-") };
 }

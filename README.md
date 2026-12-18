@@ -88,6 +88,18 @@ The Sites worker also supports an optional server secret named `GOOGLE_STREET_VI
 
 ### Background photo search
 
-A weekly Sites task runs Monday at 05:00 Calgary time. The worker processes current operator stops in batches of three, checks KartaView and Wikimedia Commons within 40 m and evaluates up to four recent, eligible JPEGs per stop. It stores a timestamp, scan counts and optional source reference under an opaque stop identifier. It does not copy the images. No Google panorama pixels are used. The image checks are approximate. Results are suggestions and never create visits, set artist credits or replace contributor photos. A source error is recorded separately from a successful search without matches.
+A weekly Sites task runs Monday at 05:00 Calgary time. The worker processes current operator stops and independent community sites in batches of three, checks KartaView, Wikimedia Commons and Panoramax within 85 m and evaluates up to nine recent, eligible JPEGs per stop. It stores a timestamp, scan counts and optional source reference under an opaque stop identifier. It does not copy the images. No Google panorama pixels are used. The image checks are approximate. Results are suggestions and never create visits, set artist credits or replace contributor photos. A source error is recorded separately from a successful search without matches.
 
 The worker accepts an empty JSON POST to /photo-scout for the next due batch. The caller cannot choose the targets or write results. The worker leases stops and skips recent checks. GET /photo-scout returns the shared results. The Pages client reads them when it opens and periodically while visible. The scheduled task runs independently of Pages.
+
+### Field workflows and recovery
+
+The Pages walk defaults to locations needing field photos. It includes remote-only evidence, missing photos and photos at least 365 days old for the current artwork. Use Filters to switch to nearest unvisited or personal progress. A partial routing outage keeps known walking costs ahead of direct estimates. Revisit overrides a prior skip.
+
+Field log → Import walk photos reads camera dates and coordinates locally, skips identical compressed images within a batch and suggests a pin only within 30 m with a 12 m lead over the next pin. Check the suggestions, pick any missing locations and dates, then submit with one key. The importer groups artwork photos by site and day, six at a time. Use Record visit for changed artwork, credits, reports or remote evidence. Corrections are open to anyone. Owners review them from Keys & review, verify credits with public evidence, change the source of a visit and dismiss false detections.
+
+Each outgoing revision stays in IndexedDB until the server confirms its ID, SHA-256 digest, photo count and state. Resume an unconfirmed visit in Field log without editing. Re-enter the key after reloading. If another revision is already saved, inspect the public history before creating a separate draft. Only add the missing photos. Clearing site storage erases unsent work. The offline shell keeps a last successful copy of public catalogue metadata. Live listings, tiles and full-size photos require connectivity.
+
+### Release checks
+
+Use npm ci, npm run build, npm test, npm run phone and node verify-import.mjs. The import test simulates a response loss and offline reload without sending real submissions. Deploy dist to gh-pages. The separate Sites service uses D1 and R2. Apply additive migrations through 0004_field.sql, retain OWNER_HASH on the server and deploy the compatible service before the Pages client. Keep the prior Pages commit for rollback. For data recovery, preserve the database and bucket together, restore into an isolated instance, verify IDs, site revisions, visibility and photo hashes, and reconcile any later submissions before switching traffic. A public catalogue export alone cannot recover private entries or credentials.

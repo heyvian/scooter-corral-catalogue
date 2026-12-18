@@ -1,4 +1,4 @@
-const version = "corral-scout-17";
+const version = "corral-scout-18";
 const files = [
   "/",
   "/app.js",
@@ -24,7 +24,15 @@ self.oninstall = (e) =>
       )
       .then(() => self.skipWaiting()),
   );
-self.onactivate = (e) => e.waitUntil(self.clients.claim());
+self.onactivate = (e) =>
+  e.waitUntil(
+    (async () => {
+      for (const k of await caches.keys())
+        if (/^corral-scout-[0-9]+$/.test(k) && k !== version)
+          await caches.delete(k);
+      await self.clients.claim();
+    })(),
+  );
 self.onfetch = (e) => {
   const url = new URL(e.request.url);
   if (url.origin === location.origin && files.includes(url.pathname))
