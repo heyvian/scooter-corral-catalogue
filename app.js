@@ -1,4 +1,4 @@
-import { imagery } from "./imagery.js?v=1ee567d01a85";
+import { imagery, streetSearch } from "./imagery.js?v=dcd4e3523815";
 import { pilot, route } from "./pages.js?v=2fb310b33faa";
 const pages = document.documentElement.hasAttribute("data-pages");
 import { root, keyField, request, submit, manage } from "./community.js?v=bf224b751fb7";
@@ -856,6 +856,15 @@ async function select(p, fallback = false) {
     render();
   });
   on("imagery", () => imagery(p, show));
+  $("detail")
+    .querySelector(".stopActions")
+    .insertAdjacentHTML(
+      "beforebegin",
+      '<button id="streetView">' +
+        icon("scan-eye") +
+        "Search Street View</button>",
+    );
+  on("streetView", () => streetSearch(p, show, () => capture(p)));
   if (origin) $("directions").style.flexBasis = "100%";
   if (personal) $("record").innerHTML = icon("camera") + "Add photos or visit";
   on("record", () => capture(p));
@@ -1679,6 +1688,13 @@ function openEntry(v, site = false) {
       '">Site history</a><button id="sitePhotos">Nearby photos</button><button id="report">Suggest credit, correction or removal</button>',
   );
   on("sitePhotos", () => imagery(v, show));
+  $("sitePhotos").insertAdjacentHTML(
+    "beforebegin",
+    '<button id="siteStreetView">Search Street View</button>',
+  );
+  on("siteStreetView", () =>
+    streetSearch(v, show, () => capture({ ...v, id: v.site })),
+  );
   $("report").hidden = personal;
   if (personal) {
     $("modal")
