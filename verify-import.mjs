@@ -46,6 +46,7 @@ try {
     lat: 51,
     lon: -114,
   };
+  const saved = "b".repeat(64);
   const sent = [];
   await p.route("https://**/*", (r) => {
     const path = new URL(r.request().url()).pathname;
@@ -61,6 +62,7 @@ try {
       return r.fulfill({
         json: {
           state: "public",
+          uploadKey: saved,
           receipt: createHash("sha256").update(body).digest("hex"),
           id: d.id,
           count: d.photos.length,
@@ -91,7 +93,7 @@ try {
   assert.equal(await p.locator("#choices select").count(), 2);
   for (const x of await p.locator("#choices select").all())
     await x.selectOption("0");
-  await p.fill("#accessKey", "synthetic");
+  await p.fill("#accessKey", "a".repeat(64));
   await p.click("#sendWalk");
   await p.waitForSelector("dialog h2:has-text('confirmed')");
   assert.equal(JSON.parse(sent[0]).photos.length, 2);
@@ -102,10 +104,26 @@ try {
   assert.equal(await p.locator("#previews img").count(), 2);
   assert.equal(await p.inputValue("#accessKey"), "");
   await p.context().setOffline(false);
-  await p.fill("#accessKey", "synthetic");
+  await p.fill("#accessKey", "a".repeat(64));
   await p.click("#submit");
   await p.waitForSelector("#visit", { state: "hidden" });
   assert.ok(sent[0] === sent[1], "retry changed the submission");
+  await p.reload({ waitUntil: "domcontentloaded" });
+  await p.click("#log");
+  await p.click("#bulk");
+  assert.equal(await p.inputValue("#accessKey"), saved);
+  await p.click("#close");
+  await p.click("#admin");
+  assert.equal(await p.inputValue("#accessKey"), "");
+  await p.click("#forget");
+  await p.click("#close");
+  await p.reload({ waitUntil: "domcontentloaded" });
+  await p.click("#log");
+  await p.click("#bulk");
+  assert.equal(await p.inputValue("#accessKey"), "");
+  console.log(
+    "Saved upload credential survives reload, stays out of owner form, and can be forgotten",
+  );
   console.log(
     "Walk grouping, deduplication, interrupted reply, offline restart and identical retry passed",
   );

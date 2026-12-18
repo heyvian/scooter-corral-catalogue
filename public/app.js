@@ -1212,7 +1212,7 @@ async function capture(p, draft) {
   function previews() {
     if (personal) {
       $("accessKey").required = !!d.photos.length;
-      $("accessKey").parentElement.hidden = !d.photos.length;
+      $("submissionAccess").hidden = !d.photos.length;
       $("submit").textContent = d.photos.length
         ? "Submit visit"
         : "Submit report for review";
@@ -1431,11 +1431,13 @@ async function capture(p, draft) {
                 : "visited",
         );
       toast(
-        result.state === "public"
-          ? "Published to the shared catalogue"
-          : result.state === "review"
-            ? "Submitted · awaiting owner review"
-            : "Submission hidden by owner",
+        result.storageWarning
+          ? "Submitted · browser storage unavailable"
+          : result.state === "public"
+            ? "Published to the shared catalogue"
+            : result.state === "review"
+              ? "Submitted · awaiting owner review"
+              : "Submission hidden by owner",
       );
       reloadShared().catch(() =>
         toast("Submitted · refresh to see the catalogue"),
@@ -1717,7 +1719,7 @@ function movePin(entry) {
     "<h2>Move pin</h2><strong>" +
       title(v) +
       '</strong><p>Drag the orange pin or tap the map to update this corral for everyone.</p><div id="pinEditor" aria-label="Location editor"></div><form id="moveForm"><div class="row"><output id="pinPosition"></output><button type="button" id="resetPin">Reset</button></div>' +
-      keyField().replace("Submission key", "Owner key") +
+      keyField(true) +
       '<span role="status" id="pinStatus"></span><button class="primary" id="savePin" disabled>Save location</button></form>',
   );
   const editor = makeMap("pinEditor").setView(coord(v), 19);
@@ -1895,7 +1897,7 @@ function openEntry(v, site = false) {
           const entry = rows[i];
           show(
             '<h2>Hide this visit and its photos?</h2><form id="hideForm">' +
-              keyField().replace("Submission key", "Owner key") +
+              keyField(true) +
               '<button>Hide from everyone</button><span id="hideError"></span></form>',
           );
           $("hideForm").onsubmit = async (e) => {
@@ -2415,7 +2417,7 @@ function ownerAction(label, path, body, inputs = "") {
       esc(label) +
       '</h2><form id="ownerForm">' +
       inputs +
-      keyField().replace("Submission key", "Owner key") +
+      keyField(true) +
       '<button class="primary">Confirm</button><p role="status"></p></form>',
   );
   $("ownerForm").onsubmit = async (e) => {
