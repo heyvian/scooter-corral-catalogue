@@ -28,7 +28,7 @@ try {
   await p.click("#imagery");
   assert.match(
     await p.locator(".photoLinks a").first().getAttribute("href"),
-    /viewpoint=51/,
+    /query=51/,
   );
   await p.waitForFunction(
     () =>

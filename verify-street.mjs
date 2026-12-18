@@ -50,7 +50,17 @@ try {
       !document.querySelector("#streetResults").innerText.includes("Checking"),
   );
   console.log(await p.innerText("#streetResults"));
-  assert.equal(await p.locator("#streetAngles a").count(), 4);
+  assert.equal(
+    await p
+      .locator('#modal a[href*="map_action=pano"]:not([href*="pano="])')
+      .count(),
+    0,
+  );
+  assert(
+    !new URL(await p.getAttribute("#streetManual a", "href")).searchParams.has(
+      "map_action",
+    ),
+  );
   assert(
     await p
       .locator("#modal")
@@ -73,7 +83,12 @@ try {
     r.fulfill({
       json: {
         status: "ok",
-        views: [{ id: "fixture", lat: 51.04, lon: -114.08, date: "2026-07" }],
+        views: [
+          { id: "old", lat: 51.04, lon: -114.08, date: "2023-07" },
+          { id: "unknown", lat: 51.04, lon: -114.08 },
+          { id: "older", lat: 51.04, lon: -114.08, date: "2025-09" },
+          { id: "fixture", lat: 51.041, lon: -114.08, date: "2026-07" },
+        ],
       },
     }),
   );
@@ -82,7 +97,32 @@ try {
   assert(
     (await p.getAttribute("#streetResults a", "href")).includes("pano=fixture"),
   );
-  console.log("Map, visit, catalogue and simulated panorama passed");
+  assert.equal(await p.locator("#streetResults a").count(), 2);
+  assert(
+    !(await p.getAttribute("#streetResults a", "href")).includes("viewpoint"),
+  );
+  console.log(await p.innerText("#streetResults"));
+  await p.click("#close");
+  await p.click("#explore");
+  await p.click("#imagery");
+  assert.equal(
+    await p.locator('.photoLinks a[href*="map_action=pano"]').count(),
+    0,
+  );
+  await p.route("**/street-view?*", (r) =>
+    r.fulfill({
+      json: {
+        status: "ok",
+        views: [{ id: "old", date: "2023-01", lat: 51, lon: -114 }],
+      },
+    }),
+  );
+  await p.click("#nearbyStreet");
+  await p.waitForSelector("#streetManual[open]");
+  assert.equal(await p.locator("#streetResults a").count(), 0);
+  console.log(
+    "Map, visit, catalogue, nearby photos, date order and old-only results passed",
+  );
 } finally {
   await browser?.close();
   srv.close();

@@ -89,10 +89,7 @@ test("map links use only the selected site and encode location names", () => {
       origin: { lat: 51.3, lon: -114.1 },
     }),
   );
-  assert.equal(
-    new URL(links["Street View"]).searchParams.get("viewpoint"),
-    "51.01,-114.02",
-  );
+  assert(!Object.values(links).some((url) => url.includes("map_action=pano")));
   assert.equal(
     new URL(links["Google Maps"]).searchParams.get("query"),
     "51.01,-114.02",
@@ -246,24 +243,26 @@ test("only one provider pin per documented stop is suppressed, keeping separate 
     );
   }
 });
-import { streetAngle, streetAngles } from "./public/imagery.js";
-test("Street View searches point back to the selected pin and encode panorama IDs", () => {
-  const pin = { lat: 51.01, lon: -114, origin: { lat: 54, lon: -103 } };
-  const views = streetAngles(pin).map(([, url]) => new URL(url));
+import { datedViews } from "./public/imagery.js";
+test("only dated project panoramas, newest first then nearest", () => {
+  const pin = { lat: 51, lon: -114 };
+  const view = (id, date, lat = 51) => ({ ...pin, id, date, lat });
+  const views = [
+    view("old", "2023-07"),
+    view("prior", "2024-06"),
+    view("start", "2024-07"),
+    view("missing"),
+    view("invalid", "2025-13"),
+    view("future", "2999-01"),
+    view("far", "2026-07", 51.0001),
+    view("near", "2026-07"),
+    view("", "2026-08"),
+    view("near", "2025-04"),
+    null,
+  ];
   assert.deepEqual(
-    views.map((v) => v.searchParams.get("heading")),
-    ["180", "0", "270", "90"],
+    datedViews(pin, views).map((v) => v.id),
+    ["near", "far", "start"],
   );
-  assert(
-    views.every(
-      (v) =>
-        v.hostname === "www.google.com" &&
-        v.searchParams.get("pitch") < 0 &&
-        !v.href.includes("-103"),
-    ),
-  );
-  assert.equal(
-    new URL(streetAngle(pin, { ...pin, id: "abc&d" })).searchParams.get("pano"),
-    "abc&d",
-  );
+  assert.deepEqual(datedViews(pin, undefined), []);
 });
