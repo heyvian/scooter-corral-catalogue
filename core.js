@@ -16,23 +16,65 @@ export async function rank(origin, items, walk) {
   const byLine = items
     .map((p) => ({ ...p, line: distance(origin, p) }))
     .sort((a, b) => a.line - b.line);
-  try {
-    const ranked = [];
-    for (let i = 0; i < byLine.length; i += 35) {
-      const group = byLine.slice(i, i + 35);
-      if (group.length === 1) group.push(group[0]);
-      const values = await walk(origin, group);
-      if (!Array.isArray(values) || values.length !== group.length)
-        throw Error();
-      values.forEach((km, j) => {
-        if (Number.isFinite(km) && byLine[i + j])
-          ranked.push({ ...group[j], metres: km * 1000 });
-      });
+  const ranked = [],
+    unknown = [];
+  for (let i = 0; i < byLine.length; i += 35) {
+    const batch = byLine.slice(i, i + 35);
+    const group = batch.length === 1 ? [batch[0], batch[0]] : batch;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const values = await walk(origin, group);
+        if (!Array.isArray(values) || values.length !== group.length)
+          throw Error();
+        batch.forEach((p, j) => {
+          if (Number.isFinite(values[j]) && values[j] >= 0)
+            ranked.push({ ...p, metres: values[j] * 1000 });
+        });
+        break;
+      } catch {
+        if (attempt) unknown.push(...batch);
+      }
     }
-    return ranked.sort((a, b) => a.metres - b.metres);
-  } catch {
-    return byLine;
   }
+  return ranked.sort((a, b) => a.metres - b.metres).concat(unknown);
+}
+export function photoOptions(pins, g) {
+  const options = pins
+    .map((pin) => ({ pin, m: distance(g, pin) }))
+    .sort((a, b) => a.m - b.m);
+  const best = options[0];
+  return {
+    options,
+    suggestion:
+      best?.m <= 30 && (!options[1] || options[1].m - best.m >= 12)
+        ? best.pin
+        : null,
+  };
+}
+export function needsPhoto(p, rows, today = Date.now()) {
+  if (["removed", "no art"].includes(sharedVisit(p))) return false;
+  return !rows.some(
+    (v) =>
+      v.site === p.id &&
+      v.work === p.work &&
+      v.source !== "remote" &&
+      v.status === "Artwork present" &&
+      v.photos.length &&
+      today - Date.parse(v.date) < 365 * 86400000,
+  );
+}
+export function segmentDistance(p, a, b) {
+  const dx = Math.cos((p.lat * Math.PI) / 180),
+    x = (b[1] - a[1]) * dx,
+    y = b[0] - a[0];
+  const t = Math.min(
+    1,
+    Math.max(
+      0,
+      ((p.lon - a[1]) * dx * x + (p.lat - a[0]) * y) / (x * x + y * y || 1),
+    ),
+  );
+  return distance(p, { lat: a[0] + t * y, lon: a[1] + t * (b[1] - a[1]) });
 }
 export function decode(s) {
   let i = 0,
@@ -60,7 +102,7 @@ export function decode(s) {
 
 // Shared observations are independent of the private progress dictionary.
 export function sharedVisit(p) {
-  if (!p.site) return;
+  if (!p.site || p.source === "remote") return;
   switch (p.status) {
     case "Artwork present":
       return "visited";
@@ -150,9 +192,14 @@ export function catalogueCards(visits, matches = () => true) {
     group.sort((a, b) => b.date.localeCompare(a.date));
     const visit = group.find(matches);
     if (!visit) return [];
-    const cover = visit.photos.length
-      ? visit
-      : group.find((x) => x.work === visit.work && x.photos.length);
+    const cover =
+      group.find(
+        (x) =>
+          x.work === visit.work && x.photos.length && x.source !== "remote",
+      ) ||
+      (visit.photos.length
+        ? visit
+        : group.find((x) => x.work === visit.work && x.photos.length));
     return [{ visit, cover }];
   });
 }

@@ -1,7 +1,7 @@
 import { imagery, streetSearch } from "./imagery.js?v=f788e6e3c78b";
 import { pilot, route } from "./pages.js?v=2fb310b33faa";
 const pages = document.documentElement.hasAttribute("data-pages");
-import { root, keyField, request, submit, manage } from "./community.js?v=bf224b751fb7";
+import { root, keyField, request, submit, manage } from "./community.js?v=132063a04582";
 const field = !pages && new URLSearchParams(location.search).has("field");
 const personal =
   pages || field || location.hostname.endsWith("--preview.chatgpt.site");
@@ -13,6 +13,9 @@ async function reloadShared() {
 let refreshVersion = 0;
 import {
   distance,
+  needsPhoto,
+  segmentDistance,
+  photoOptions,
   rank,
   decode,
   sharedVisit,
@@ -20,7 +23,7 @@ import {
   catalogueCards,
   coveredPilot,
   coveredListings,
-} from "./core.js?v=141324b3be81";
+} from "./core.js?v=b6965ad8f3fb";
 const $ = (id) => document.getElementById(id),
   on = (id, fn) => ($(id).onclick = fn),
   icons = () => lucide.createIcons(),
@@ -61,7 +64,37 @@ function toast(msg) {
 }
 async function api(path, body, key) {
   if (personal && path === "catalogue") {
-    const rows = await request("catalogue");
+    let rows;
+    try {
+      rows = await request("catalogue");
+      if (!Array.isArray(rows)) throw Error("Unexpected catalogue response");
+      $("stale")?.remove();
+      if (pages && globalThis.caches)
+        caches
+          .open("scout-public")
+          .then((c) =>
+            c.put(
+              root + "catalogue",
+              Response.json({ rows, time: Date.now() }),
+            ),
+          )
+          .catch(() => {});
+    } catch (error) {
+      if (!pages || !globalThis.caches) throw error;
+      const saved = await (
+        await caches.open("scout-public")
+      ).match(root + "catalogue");
+      if (!saved) throw error;
+      const copy = await saved.json();
+      rows = copy.rows;
+      if (!$("stale"))
+        $("nearest").insertAdjacentHTML(
+          "afterend",
+          '<div id="stale" role="status">Offline catalogue · saved ' +
+            esc(new Date(copy.time).toLocaleString()) +
+            " · photos may be unavailable</div>",
+        );
+    }
     catalogueReady = true;
     if (
       dialog.open &&
@@ -179,7 +212,7 @@ let feeds = [],
   catalogueReady = false,
   filter = "all",
   central = false,
-  priority = false,
+  priority = pages,
   target,
   origin,
   gps,
@@ -241,6 +274,7 @@ function evidence(p) {
   if (progress[p.id] === "no art") return "No artwork";
   if (progress[p.id] === "visited") return "Visited";
   if (personal && sharedVisit(p) && visited(p)) return "Visited · " + p.status;
+  if (p.source === "remote") return "Remote reference · Needs photos";
   if (p.status) return p.status === "Suspected corral" ? "Suspected" : p.status;
   if (p.provider) return "Listed";
   if (p.pilot || p.manual || p.lead) return "Suspected";
@@ -590,13 +624,25 @@ on("filters", () => {
       '<label><span><input type="checkbox" id="deviceOnly"> Count only my visits on this device</span></label><p>By default, green pins include visits shared by everyone. Revisit puts a stop back on your walk.</p>',
     );
     $("deviceOnly").checked = deviceOnly;
+    if (pages) {
+      $("deviceOnly").onchange = () => {
+        if ($("deviceOnly").checked) $("priority").checked = false;
+      };
+      $("priority").onchange = () => {
+        if ($("priority").checked) $("deviceOnly").checked = false;
+      };
+    }
   }
+  if (pages)
+    $("priority").nextSibling.textContent =
+      " Needs photos walk · include remote-only, missing or year-old photos. Turn off for nearest unvisited.";
   $("central").checked = central;
   $("priority").checked = priority;
   on("apply", () => {
     central = $("central").checked;
     priority = $("priority").checked;
     if (personal) deviceOnly = $("deviceOnly").checked;
+    if (pages && deviceOnly) priority = false;
     dialog.close();
     change();
   });
@@ -686,7 +732,7 @@ function setOrigin(p, accuracy, first = true) {
   let index = 0,
     min = Infinity;
   path.forEach(([lat, lon], i) => {
-    const d = distance(p, { lat, lon });
+    const d = segmentDistance(p, [lat, lon], path[i + 1] || [lat, lon]);
     if (d < min) {
       min = d;
       index = i;
@@ -762,29 +808,51 @@ const walk = (a, items) =>
     origin: { lat: a.lat, lon: a.lon },
     targets: items.map(({ lat, lon }) => ({ lat, lon })),
   });
+const finishedToday = new Set();
 async function nearest() {
   if (!origin) return originDialog();
   clearTarget();
   const token = ++seq;
-  const items = filtered().filter(eligible);
+  const items = filtered().filter((p) =>
+    priority && pages
+      ? progress[p.id] === "revisit" ||
+        (!finishedToday.has(p.id) &&
+          !["skip", "missed", "removed", "no art"].includes(progress[p.id]) &&
+          needsPhoto(p, catalog))
+      : eligible(p),
+  );
   if (!items.length) {
     forgetOrigin();
     $("message").textContent =
-      "No unvisited stops left here. Choose Revisit at a stop or change filters.";
+      pages && priority
+        ? "No more photo stops here. Change filters or choose Revisit."
+        : "No unvisited stops left here. Choose Revisit at a stop or change filters.";
     return;
   }
   $("nearest").textContent = "Comparing walks…";
   const results = await rank(origin, items, walk);
   if (token !== seq) return;
-  $("nearest").innerHTML = icon("navigation") + "Find nearest unvisited";
-  ordered = priority
-    ? results.sort((a, b) => Number(!!a.site) - Number(!!b.site))
-    : results;
+  $("nearest").innerHTML = walkLabel();
+  ordered =
+    priority && !pages
+      ? results.sort((a, b) => Number(!!a.site) - Number(!!b.site))
+      : results;
   if (!ordered.length)
     return toast("No reachable stops from this starting point.");
+  if (ordered.some((x) => x.metres == null) && ordered[0].metres != null)
+    toast("Some routes unavailable. Showing the shortest confirmed walk.");
   filter = "all";
   select(ordered[0], ordered[0].metres == null);
 }
+function walkLabel() {
+  return (
+    icon("navigation") +
+    (pages && priority
+      ? "Find nearest needing photos"
+      : "Find nearest unvisited")
+  );
+}
+if (pages) $("nearest").innerHTML = walkLabel();
 on("nearest", nearest);
 function clearTarget() {
   seq++;
@@ -792,7 +860,7 @@ function clearTarget() {
   line?.remove();
   path = [];
   $("detail").hidden = true;
-  $("nearest").innerHTML = icon("navigation") + "Find nearest unvisited";
+  $("nearest").innerHTML = walkLabel();
   map.invalidateSize();
 }
 function saveLead(p) {
@@ -817,6 +885,7 @@ async function missed(p) {
   toast("Saved in Field log · Pin kept for a revisit");
 }
 function progressFor(p, state) {
+  if (pages) finishedToday.add(p.id);
   const old = progress[p.id];
   progress[p.id] = state;
   localStorage.corralScoutUndo = JSON.stringify([p.id, old]);
@@ -860,7 +929,8 @@ async function select(p, fallback = false) {
     .querySelector("h2")
     .insertAdjacentHTML("afterend", '<div id="stopCheck"></div>');
   showStopCheck();
-  const openStreet = () => streetSearch(p, show, () => capture(p));
+  const openStreet = () =>
+    streetSearch(p, show, () => capture({ ...p, reference: true }));
   on("imagery", () => imagery(p, show, openStreet));
   $("detail")
     .querySelector(".stopActions")
@@ -944,7 +1014,6 @@ async function select(p, fallback = false) {
   }
   if (!origin) return on("start", originDialog);
   try {
-    if (fallback) throw Error();
     const trip = await walk(origin, [p]);
     if (seq !== token) return;
     const leg = trip.legs[0];
@@ -1026,6 +1095,7 @@ async function capture(p, draft) {
     (await db("getAll")).find((x) => x.ref === p.id && x.state === "draft") || {
       id: crypto.randomUUID(),
       ref: p.id,
+      source: p.reference ? "remote" : "field",
       site: p.site || (p.lead || p.manual || p.provider || p.pilot ? p.id : ""),
       status: p.observation || statuses[0],
       work: p.work || "",
@@ -1102,11 +1172,26 @@ async function capture(p, draft) {
     { once: true },
   );
   const form = $("visit");
+  const work = d.work;
+  if (personal) {
+    form.insertAdjacentHTML(
+      "afterbegin",
+      '<label><span><input type="checkbox" id="remote"> Remote reference only · no field visit</span></label>' +
+        (work
+          ? '<label><span><input type="checkbox" id="newWork"> New artwork at this location</span></label>'
+          : ""),
+    );
+    $("remote").checked = d.source === "remote";
+  }
   if (personal && p.provider && !p.site) {
     $("modal").querySelector("h2").textContent =
       p.title + (p.corner ? " · " + p.corner : "");
   }
   async function persist() {
+    if (personal) {
+      d.source = $("remote").checked ? "remote" : "field";
+      d.work = $("newWork")?.checked ? "" : work;
+    }
     Object.assign(d, Object.fromEntries(new FormData(form)), {
       lat: +form.lat.value,
       lon: +form.lon.value,
@@ -1114,9 +1199,13 @@ async function capture(p, draft) {
     });
     try {
       await db("put", d);
-      $("saveState").textContent = "Draft saved on device";
+      if (form.isConnected)
+        $("saveState").textContent = "Draft saved on device";
+      return true;
     } catch {
-      $("saveState").textContent = "Storage full. Keep this form open.";
+      if (form.isConnected)
+        $("saveState").textContent = "Storage full. Keep this form open.";
+      return false;
     }
   }
   form.oninput = persist;
@@ -1164,7 +1253,7 @@ async function capture(p, draft) {
       $("submit").disabled = true;
       try {
         await compress(file, async (canvas, img) => {
-          const g = await (await import("./scan.js?v=76cf4736d42c")).scan(file, canvas, img);
+          const g = await (await import("./scan.js?v=97894a133213")).scan(file, canvas, img);
           result.textContent = g.artist
             ? "QR artist suggestion: " + g.artist
             : g.qr
@@ -1208,7 +1297,7 @@ async function capture(p, draft) {
                     $("checks").append(line);
                     try {
                       const g = await (
-                        await import("./scan.js?v=76cf4736d42c")
+                        await import("./scan.js?v=97894a133213")
                       ).scan(f, canvas, img);
                       const metres = Math.round(
                         distance(
@@ -1271,7 +1360,16 @@ async function capture(p, draft) {
   }
   form.onsubmit = async (e) => {
     e.preventDefault();
-    await persist();
+    if ($("submit").disabled) return;
+    if (personal) d.state = "queued";
+    $("submit").disabled = true;
+    form.inert = true;
+    lock(true);
+    const persisted = await persist();
+    form.inert = false;
+    lock(false);
+    $("submit").disabled = false;
+    if (!persisted) return;
     if (!within(d))
       return ($("saveState").textContent = "Check Calgary coordinates");
     $("submit").disabled = true;
@@ -1282,27 +1380,55 @@ async function capture(p, draft) {
       fields.forEach((x) => (x.disabled = true));
       let result;
       try {
+        lock(true);
         result = await submit(d, key);
       } catch (err) {
+        lock(false);
         fields.forEach((x) => (x.disabled = false));
-        $("saveState").textContent = err.message;
+        $("saveState").textContent = err.message + " Resume in Field log.";
+        if (err.status === 409) {
+          const separate = document.createElement("button");
+          separate.type = "button";
+          separate.textContent = "Keep changes as a separate draft";
+          separate.onclick = async () => {
+            const copy = {
+              ...d,
+              id: crypto.randomUUID(),
+              state: "draft",
+              site: d.site || "spot-" + d.id,
+            };
+            try {
+              await db("put", copy);
+              await db("delete", d.id);
+              await capture(p, copy);
+              $("saveState").textContent =
+                "Remove photos already submitted before sending.";
+            } catch {
+              toast("Check device storage");
+            }
+          };
+          $("saveState").append(separate);
+        }
         return;
       }
       d.state = result.state;
       await db("put", { ...d, photos: d.legacy ? d.photos : [] }).catch(
         () => {},
       );
+      lock(false);
       editing = null;
       dialog.close();
       tab("explore");
-      if (d.status !== "Suspected corral")
+      if (d.source !== "remote" && d.status !== "Suspected corral")
         progressFor(
           p,
-          d.status === statuses[2]
-            ? "missed"
-            : d.status === statuses[1]
-              ? "no art"
-              : "visited",
+          d.status === statuses[3]
+            ? "removed"
+            : d.status === statuses[2]
+              ? "missed"
+              : d.status === statuses[1]
+                ? "no art"
+                : "visited",
         );
       toast(
         result.state === "public"
@@ -1393,7 +1519,11 @@ async function log() {
     return [];
   });
   if (personal)
-    entries = entries.filter((d) => !catalog.some((v) => v.id === d.id));
+    entries = entries.filter(
+      (d) =>
+        ["draft", "queued", "failed", "pending"].includes(d.state) ||
+        !catalog.some((v) => v.id === d.id),
+    );
   if (view !== "log") return;
   $("page").innerHTML =
     '<div class="row"><h1>Field log</h1><button id="admin">Curator review</button></div><p>Private progress on this device. Synced visits await curator review.</p><div class="tools row"><button id="undo">Undo progress</button><button id="reset">New outing</button><button id="retry">Retry sync</button></div><div class="grid">' +
@@ -1417,9 +1547,11 @@ async function log() {
               ? "Submitted for review"
               : d.state === "local"
                 ? "Saved on this device"
-                : esc(d.state)) +
+                : d.state === "queued"
+                  ? "Unconfirmed · resume to retry"
+                  : esc(d.state)) +
           "</p>" +
-          (["draft", "failed", "local", "pending"].includes(d.state)
+          (["draft", "queued", "failed", "local", "pending"].includes(d.state)
             ? '<button data-d="' +
               i +
               '">' +
@@ -1463,6 +1595,11 @@ async function log() {
   );
   if (personal) {
     $("retry").hidden = true;
+    $("retry").insertAdjacentHTML(
+      "beforebegin",
+      '<button id="bulk" class="primary">Import walk photos</button>',
+    );
+    on("bulk", bulk);
     $("admin").textContent = "Keys & review";
     $("page")
       .querySelector("p")
@@ -1474,7 +1611,7 @@ async function log() {
     $("page").querySelector("p").textContent =
       "Each shared submission appears here. The catalogue groups them by corral. Drafts and personal walk progress stay on this device.";
     const shared = catalog
-      .filter(sharedVisit)
+      .filter((v) => sharedVisit(v) || v.source === "remote")
       .sort((a, b) => b.date.localeCompare(a.date));
     const section = document.createElement("section");
     section.id = "sharedVisits";
@@ -1494,6 +1631,7 @@ async function log() {
         esc(v.date) +
         " · " +
         esc(v.status) +
+        (v.source === "remote" ? " · Remote reference" : "") +
         "</span><small>" +
         (v.photos.length
           ? v.photos.length + (v.photos.length === 1 ? " photo" : " photos")
@@ -1502,8 +1640,19 @@ async function log() {
       button.onclick = () => openEntry(v, true);
       grid.append(button);
     }
-    $("page").querySelector(".tools").before(section);
-    section.insertAdjacentHTML("afterend", "<h3>On this device</h3>");
+    if (entries.some((d) => ["queued", "draft"].includes(d.state))) {
+      $("page").append(section);
+      $("page")
+        .querySelector(".tools")
+        .before(
+          Object.assign(document.createElement("h3"), {
+            textContent: "On this device",
+          }),
+        );
+    } else {
+      $("page").querySelector(".tools").before(section);
+      section.insertAdjacentHTML("afterend", "<h3>On this device</h3>");
+    }
   }
   on(
     "admin",
@@ -1518,6 +1667,7 @@ async function log() {
   on("undo", () => {
     if (localStorage.corralScoutUndo) {
       const [id, prev] = JSON.parse(localStorage.corralScoutUndo);
+      finishedToday.delete(id);
       progress[id] = prev;
       delete localStorage.corralScoutUndo;
       save();
@@ -1526,6 +1676,7 @@ async function log() {
     } else toast("Nothing to undo");
   });
   on("reset", () => {
+    finishedToday.clear();
     for (const k in progress) if (progress[k] === "skip") delete progress[k];
     forgetOrigin();
     save();
@@ -1680,6 +1831,8 @@ function openEntry(v, site = false) {
             x.date +
             " · " +
             esc(x.status) +
+            (x.source === "remote" ? " · Remote reference" : "") +
+            (x.evidence ? " · Verified from " + esc(x.evidence) : "") +
             "</p>" +
             x.photos.map((id) => photo(id, x.description)).join("") +
             "<p>" +
@@ -1694,14 +1847,14 @@ function openEntry(v, site = false) {
       '">Site history</a><button id="sitePhotos">Nearby photos</button><button id="report">Suggest credit, correction or removal</button>',
   );
   const openStreet = () =>
-    streetSearch(v, show, () => capture({ ...v, id: v.site }));
+    streetSearch(v, show, () => capture({ ...v, id: v.site, reference: true }));
   on("sitePhotos", () => imagery(v, show, openStreet));
   $("sitePhotos").insertAdjacentHTML(
     "beforebegin",
     '<button id="siteStreetView">Search Street View</button>',
   );
   on("siteStreetView", openStreet);
-  $("report").hidden = personal;
+
   if (personal) {
     $("modal")
       .querySelector("h2")
@@ -1716,7 +1869,28 @@ function openEntry(v, site = false) {
       .forEach((section, i) => {
         const button = document.createElement("button");
         button.textContent = "Hide this submission · owner";
-        section.append(button);
+        const entry = rows[i];
+        const credit = document.createElement("button"),
+          source = document.createElement("button");
+        credit.textContent = "Verify artist · owner";
+        credit.onclick = () =>
+          ownerAction(
+            "Artist credit",
+            "credit",
+            { id: entry.id },
+            input("artist", "Artist name (clear to remove)", entry.artists) +
+              input("evidence", "Public evidence", entry.evidence),
+          );
+        source.textContent =
+          entry.source === "remote"
+            ? "Mark as field visit · owner"
+            : "Mark as remote · owner";
+        source.onclick = () =>
+          ownerAction(source.textContent, "source", {
+            id: entry.id,
+            source: entry.source === "remote" ? "field" : "remote",
+          });
+        section.append(credit, source, button);
         button.onclick = async () => {
           const entry = rows[i];
           show(
@@ -1753,7 +1927,12 @@ function report(work = "") {
   $("reportForm").onsubmit = async (e) => {
     e.preventDefault();
     try {
-      await api("report", { message: work + " " + e.target.text.value });
+      if (personal)
+        await request("correction", {
+          subject: work || "General",
+          note: e.target.text.value,
+        });
+      else await api("report", { message: work + " " + e.target.text.value });
       dialog.close();
       toast("Sent to curator");
     } catch {
@@ -1763,11 +1942,7 @@ function report(work = "") {
 }
 let checks = new Map();
 function automaticPhoto(pin) {
-  if (
-    !pin.provider ||
-    catalog.some((v) => v.site === pin.id && v.photos.length)
-  )
-    return;
+  if (catalog.some((v) => v.site === pin.id && v.photos.length)) return;
   return checks.get(pin.id)?.match;
 }
 function preview(pin, item) {
@@ -1804,6 +1979,14 @@ function preview(pin, item) {
     caption.append(license);
   } else caption.append(item.license);
   section.append(heading, link, caption);
+  const dismiss = document.createElement("button");
+  dismiss.textContent = "Dismiss match · owner";
+  dismiss.onclick = () =>
+    ownerAction("Dismiss match", "dismiss-match", {
+      stop: pin.id,
+      url: item.link,
+    });
+  section.append(dismiss);
   return section;
 }
 function showScoutResults() {
@@ -1819,7 +2002,20 @@ function showScoutResults() {
         .toLowerCase()
         .includes($("query").value.trim().toLowerCase()),
   );
-  if (!leads.length) return;
+  if (!leads.length) {
+    if (checks.size && !$("query").value && !$("date").value) {
+      const rows = [...checks.values()];
+      box.textContent =
+        "Background search · " +
+        rows.length +
+        " targets · " +
+        rows.reduce((n, r) => n + (r.scanned || 0), 0) +
+        " images checked · " +
+        rows.filter((r) => r.failures).length +
+        " partial searches · No additional matches";
+    }
+    return;
+  }
   const title = document.createElement("h2"),
     note = document.createElement("p"),
     grid = document.createElement("div");
@@ -1835,7 +2031,7 @@ function showScoutResults() {
       tab("explore");
       select(pin);
     };
-    card.append(button);
+    card.lastChild.before(button);
     grid.append(card);
   }
   box.append(title, note, grid);
@@ -1845,7 +2041,8 @@ function showStopCheck() {
   const row = checks.get(target.id),
     place = $("stopCheck");
   place.replaceChildren();
-  if (!row || !target.provider || target.photos?.length) return;
+  if (!row || catalog.some((v) => v.site === target.id && v.photos.length))
+    return;
   const item = automaticPhoto(target);
   if (item) place.append(preview(target, item));
   else
@@ -1873,7 +2070,6 @@ async function gallery() {
   $("page").innerHTML =
     '<div class="row"><h1>Art catalogue</h1><button id="switch">Map view</button></div><div class="tools"><input type="search" id="query" placeholder="Artist, street, neighbourhood or description"></div><div class="row"><label><span><input type="checkbox" id="unknown"> Unknown artist</span></label><label>Seen on<input type="date" id="date"></label><button id="contact">Contact curator</button></div><div id="results"></div>';
   if (personal) {
-    $("contact").hidden = true;
     $("page").querySelector("h1").textContent = "Shared catalogue";
     $("contact").insertAdjacentHTML(
       "beforebegin",
@@ -2124,10 +2320,10 @@ async function queue(key) {
 }
 on("help", () => {
   show(
-    '<h2>Corral Scout</h2><p>Explore Calgary’s scooter corrals. Select a pin or find the nearest unvisited stop. Orange marks unvisited stops. Green includes shared visits by default. Choose Filters to count only visits on this device.</p><p>A number groups nearby stops. Tap to zoom in. Missed stops stay on the map and are excluded from unvisited walks until you choose Revisit. Choose Satellite for overhead imagery from Esri. Imagery may predate the corrals. Tap the crosshair to set a starting point. Routes send coordinates to Valhalla. Use Add corral to document an unmarked location. Private drafts remain in this browser.</p><button id="sources">Data sources</button><button id="contactUs">Corrections and removals</button>',
+    '<h2>Corral Scout</h2><p>Explore Calgary’s scooter corrals. Select a pin or find a nearby stop. Use Filters to switch between missing photos and unvisited stops. Import a walk from Field log. Orange marks unvisited stops. Green includes shared visits by default. Choose Filters to count only visits on this device.</p><p>A number groups nearby stops. Tap to zoom in. Missed stops stay on the map and are excluded from unvisited walks until you choose Revisit. Choose Satellite for overhead imagery from Esri. Imagery may predate the corrals. Tap the crosshair to set a starting point. Routes send coordinates to Valhalla. Use Add corral to document an unmarked location. Private drafts remain in this browser.</p><button id="sources">Data sources</button><button id="contactUs">Corrections and removals</button>',
   );
   on("sources", () => $("source").click());
-  if (personal) $("contactUs").hidden = true;
+
   on("contactUs", () => report());
 });
 icons();
@@ -2208,3 +2404,211 @@ window.addEventListener("online", () => {
 });
 window.addEventListener("offline", render);
 sync();
+
+function lock(active) {
+  $("close").disabled = active;
+  dialog.oncancel = active ? (e) => e.preventDefault() : null;
+}
+function ownerAction(label, path, body, inputs = "") {
+  show(
+    "<h2>" +
+      esc(label) +
+      '</h2><form id="ownerForm">' +
+      inputs +
+      keyField().replace("Submission key", "Owner key") +
+      '<button class="primary">Confirm</button><p role="status"></p></form>',
+  );
+  $("ownerForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    try {
+      await request(
+        path,
+        { ...body, ...Object.fromEntries(new FormData(form)) },
+        $("accessKey").value.trim(),
+      );
+      dialog.close();
+      await Promise.all([reloadShared(), readChecks()]);
+      if (view === "gallery") gallery();
+      toast("Saved");
+    } catch (err) {
+      form.querySelector("p").textContent = err.message;
+    }
+  };
+}
+function bulk() {
+  const stops = [...pins];
+  show(
+    '<h2>Import walk photos</h2><p>Choose original camera files. Check the suggested pins, dates and permission to publish. Select a stop manually for missing GPS or close corners. Each group of up to six photos becomes one visit.</p><form id="walkForm"><input type="file" accept="image/*" multiple required id="files"><div id="choices"></div>' +
+      keyField() +
+      '<p role="status" id="count"></p><button disabled id="sendWalk" class="primary">Submit reviewed photos</button></form>',
+  );
+  const form = $("walkForm"),
+    picker = $("files"),
+    button = $("sendWalk"),
+    choices = $("choices"),
+    status = $("count");
+  const entries = [];
+  picker.onchange = async () => {
+    entries.length = 0;
+    choices.replaceChildren();
+    button.disabled = picker.disabled = true;
+    try {
+      const { walkInfo } = await import("./scan.js?v=97894a133213");
+      const seen = new Set();
+      for (const file of picker.files) {
+        if (!form.isConnected) return;
+        status.textContent = "Checking " + file.name;
+        try {
+          const { position, date } = await walkInfo(file);
+          const { options, suggestion } = photoOptions(stops, position);
+          const photo = await compress(file);
+          if (seen.has(photo)) continue;
+          seen.add(photo);
+          const card = document.createElement("section");
+          card.className = "stack";
+          card.innerHTML =
+            '<img style="width:100%;max-height:220px;object-fit:contain" alt="' +
+            esc(file.name) +
+            '" src="data:image/jpeg;base64,' +
+            photo +
+            '"><label>' +
+            (!Number.isFinite(position.lat)
+              ? "No GPS"
+              : suggestion
+                ? "Suggested location"
+                : "Check location") +
+            '<select required style="max-width:100%"><option value="">Choose corral</option><option value="skip">Skip this photo</option>' +
+            options
+              .map(
+                ({ pin, m }, i) =>
+                  '<option value="' +
+                  i +
+                  '" ' +
+                  (pin === suggestion ? "selected" : "") +
+                  ">" +
+                  (Number.isFinite(m) ? dist(m) + " · " : "") +
+                  title(pin) +
+                  " " +
+                  esc(pin.corner) +
+                  "</option>",
+              )
+              .join("") +
+            "</select></label><label>" +
+            (date ? "Photo date" : "No capture date · check date") +
+            '<input type="date" required value="' +
+            (date || new Date().toLocaleDateString("sv-SE")) +
+            '"></label>';
+          choices.append(card);
+          entries.push({
+            photo,
+            options,
+            stop: card.querySelector("select"),
+            date: card.querySelector("input"),
+          });
+        } catch {
+          choices.append(
+            document.createTextNode(
+              file.name + " could not be read. Try JPEG.",
+            ),
+          );
+        }
+      }
+      status.textContent =
+        entries.length + " distinct readable photos of " + picker.files.length;
+      button.disabled = !entries.length;
+    } catch {
+      status.textContent = "Couldn’t load photo tools. Reconnect and retry.";
+    } finally {
+      picker.disabled = false;
+    }
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const groups = new Map(),
+      drafts = [];
+    for (const { photo, options, stop, date } of entries) {
+      if (stop.value === "skip") continue;
+      const p = options[Number(stop.value)].pin,
+        k = p.id + "/" + date.value;
+      let d = groups.get(k);
+      if (!d || d.photos.length === 6) {
+        d = {
+          id: crypto.randomUUID(),
+          ref: p.id,
+          site: p.site || p.id,
+          work: p.work || "",
+          title: [p.title, p.corner].filter(Boolean).join(" · "),
+          area: p.area || "",
+          credit: "",
+          artist: "",
+          description: "",
+          date: date.value,
+          lat: p.lat,
+          lon: p.lon,
+          photos: [],
+          source: "field",
+          status: statuses[0],
+          state: "queued",
+        };
+        groups.set(k, d);
+        drafts.push(d);
+      }
+      d.photos.push(photo);
+    }
+    if (!drafts.length) {
+      status.textContent = "Choose a stop for at least one photo.";
+      return;
+    }
+    const key = $("accessKey").value.trim();
+    lock(true);
+    const fields = [...form.elements];
+    fields.forEach((x) => (x.disabled = true));
+    let saved = 0,
+      review = 0,
+      staged = false;
+    try {
+      const tx = (await store).transaction("entries", "readwrite");
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onabort = reject;
+        for (const d of drafts) tx.objectStore("entries").add(d);
+      });
+      staged = true;
+      for (const d of drafts) {
+        status.textContent =
+          "Submitting visit " + (saved + 1) + " of " + drafts.length;
+        const { state } = await submit(d, key);
+        await db("put", { ...d, state, photos: [] });
+        if (state === "review") review++;
+        saved++;
+        finishedToday.add(d.ref);
+        progress[d.ref] = "visited";
+      }
+      save();
+      dialog.close();
+      toast(saved + " visits received · " + review + " awaiting review");
+    } catch (err) {
+      if (!staged) {
+        fields.forEach((x) => (x.disabled = false));
+        status.textContent = "Couldn’t save drafts. Check device storage.";
+        return;
+      }
+      show(
+        "<h2>" +
+          saved +
+          " of " +
+          drafts.length +
+          " confirmed</h2><p>" +
+          esc(err.message) +
+          "</p><p>Resume unconfirmed visits in Field log. Retry unchanged to avoid duplicates.</p>",
+      );
+    } finally {
+      lock(false);
+      if (staged) {
+        log();
+        reloadShared().catch(() => {});
+      }
+    }
+  };
+}
