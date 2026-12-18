@@ -511,6 +511,7 @@ async function refresh() {
       (!personal || !coveredPilot(p, places)),
   );
   pins.push(...sites.values());
+  showScoutResults();
   pins.sort((a, b) => a.title.localeCompare(b.title, "en", { numeric: true }));
   if (target?.provider) {
     const latest = pins.find((p) => p.id === target.id);
@@ -855,6 +856,10 @@ async function select(p, fallback = false) {
     clearTarget();
     render();
   });
+  $("detail")
+    .querySelector("h2")
+    .insertAdjacentHTML("afterend", '<div id="stopCheck"></div>');
+  showStopCheck();
   const openStreet = () => streetSearch(p, show, () => capture(p));
   on("imagery", () => imagery(p, show, openStreet));
   $("detail")
@@ -1756,6 +1761,114 @@ function report(work = "") {
     }
   };
 }
+let checks = new Map();
+function automaticPhoto(pin) {
+  if (
+    !pin.provider ||
+    catalog.some((v) => v.site === pin.id && v.photos.length)
+  )
+    return;
+  return checks.get(pin.id)?.match;
+}
+function preview(pin, item) {
+  const section = document.createElement("section");
+  section.className = "card scoutPreview";
+  const heading = document.createElement("strong");
+  heading.textContent = pin.title + (pin.corner ? " · " + pin.corner : "");
+  const link = document.createElement("a"),
+    img = document.createElement("img");
+  link.href = item.link;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  img.src = item.src;
+  img.referrerPolicy = "no-referrer";
+  img.loading = "lazy";
+  img.alt = "Possible corral near " + pin.title;
+  img.onerror = () => img.remove();
+  link.append(img, "View source");
+  const caption = document.createElement("small");
+  caption.textContent =
+    "Possible match · " +
+    item.date +
+    " · " +
+    Math.round(item.metres) +
+    " m from pin · " +
+    item.author +
+    " · ";
+  if (item.licenseUrl) {
+    const license = document.createElement("a");
+    license.href = item.licenseUrl;
+    license.target = "_blank";
+    license.rel = "noopener noreferrer";
+    license.textContent = item.license;
+    caption.append(license);
+  } else caption.append(item.license);
+  section.append(heading, link, caption);
+  return section;
+}
+function showScoutResults() {
+  const box = $("scoutResults");
+  if (!box || view !== "gallery" || !pages || box.hidden) return;
+  box.replaceChildren();
+  const leads = pins.filter(
+    (p) =>
+      automaticPhoto(p) &&
+      (!$("date").value || automaticPhoto(p).date === $("date").value) &&
+      [p.title, p.corner, p.area, "Unknown artist"]
+        .join(" ")
+        .toLowerCase()
+        .includes($("query").value.trim().toLowerCase()),
+  );
+  if (!leads.length) return;
+  const title = document.createElement("h2"),
+    note = document.createElement("p"),
+    grid = document.createElement("div");
+  title.textContent = "Possible corrals";
+  note.textContent =
+    "Found automatically in nearby street photos. These locations still need an in-person check.";
+  grid.className = "grid";
+  for (const pin of leads) {
+    const card = preview(pin, automaticPhoto(pin));
+    const button = document.createElement("button");
+    button.textContent = "View stop";
+    button.onclick = () => {
+      tab("explore");
+      select(pin);
+    };
+    card.append(button);
+    grid.append(card);
+  }
+  box.append(title, note, grid);
+}
+function showStopCheck() {
+  if (!pages || !target || !$("stopCheck")) return;
+  const row = checks.get(target.id),
+    place = $("stopCheck");
+  place.replaceChildren();
+  if (!row || !target.provider || target.photos?.length) return;
+  const item = automaticPhoto(target);
+  if (item) place.append(preview(target, item));
+  else
+    place.textContent =
+      "Photo search · " +
+      new Date(row.checked).toLocaleDateString("en-CA") +
+      " · " +
+      (row.scanned
+        ? row.scanned + " checked, no match"
+        : "No eligible images checked") +
+      (row.failures ? " · Partial results" : "");
+}
+async function readChecks() {
+  try {
+    const records = await request("photo-scout");
+    checks = new Map(records.map((r) => [r.stop, r]));
+    showScoutResults();
+    showStopCheck();
+  } catch {
+    /* The map and shared visits work independently of photo search. */
+  }
+}
+
 async function gallery() {
   $("page").innerHTML =
     '<div class="row"><h1>Art catalogue</h1><button id="switch">Map view</button></div><div class="tools"><input type="search" id="query" placeholder="Artist, street, neighbourhood or description"></div><div class="row"><label><span><input type="checkbox" id="unknown"> Unknown artist</span></label><label>Seen on<input type="date" id="date"></label><button id="contact">Contact curator</button></div><div id="results"></div>';
@@ -1768,6 +1881,10 @@ async function gallery() {
     );
     on("moveFromCatalogue", choosePin);
   }
+  $("results").insertAdjacentHTML(
+    "afterend",
+    '<section id="scoutResults"></section>',
+  );
   let mapped = false;
   function draw() {
     const matches = (v) =>
@@ -1814,6 +1931,8 @@ async function gallery() {
             )
             .join("") +
           "</div>";
+    $("scoutResults").hidden = mapped;
+    showScoutResults();
     if (mapped && rows.length) {
       const m = makeMap("artmap");
       m.fitBounds(rows.map(coord), { maxZoom: 16, padding: [40, 40] });
@@ -2020,6 +2139,10 @@ if (field) {
   );
 }
 if (pages) {
+  readChecks();
+  setInterval(() => {
+    if (!document.hidden) readChecks();
+  }, 300000);
   document.querySelector(".hero h1").textContent = "Explore Calgary";
   $("all").textContent = "All stops";
   $("search").placeholder = "Search locations";

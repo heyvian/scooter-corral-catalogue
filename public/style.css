@@ -999,3 +999,8 @@ a,
 #streetCheck:empty{display:none}
 #streetCheck img {max-height:40vh;width:auto;max-width:100%}
 #streetCheck .detected {width:fit-content;margin:auto}
+#stopCheck:empty, #scoutResults:empty {display:none}
+#stopCheck {font-size:13px;color:var(--muted)}
+.scoutPreview img {object-fit:contain;background:#f3f6f6}
+.scoutPreview small {overflow-wrap:anywhere}
+#scoutResults h2 {margin:24px 0 6px}
