@@ -1,4 +1,4 @@
-const version = "corral-scout-1849815168286980";
+const version = "corral-scout-18193141851210572";
 const files = [
   "/", "/index.html", "/move.html",
   "/app.js",

@@ -1,9 +1,48 @@
 export const root = "https://corral-scout-yyc.roancastle1.chatgpt.site/";
 let current = "";
-export const keyField = () =>
-  '<label>Submission key<input type="password" id="accessKey" required autocomplete="off" value="' +
-  current +
-  '"></label>';
+const storageKey = "corralScout.submissionKey.v1";
+const validKey = (k) => typeof k === "string" && /^[a-f0-9]{40,64}$/.test(k);
+function savedKey() {
+  try {
+    const key = localStorage.getItem(storageKey);
+    return validKey(key) ? key : "";
+  } catch {
+    return "";
+  }
+}
+function forget() {
+  current = "";
+  try {
+    localStorage.removeItem(storageKey);
+    return true;
+  } catch {
+    return false;
+  }
+}
+if (typeof window !== "undefined")
+  window.addEventListener("storage", (e) => {
+    if (e.key !== storageKey && e.key !== null) return;
+    const field = document.getElementById("accessKey");
+    if (
+      document.getElementById("rememberSubmission") &&
+      field?.value === e.oldValue
+    )
+      field.value = savedKey();
+  });
+export function keyField(owner = false) {
+  const value = owner ? current : savedKey();
+  const input =
+    "<label>" +
+    (owner ? "Owner key" : "Submission key") +
+    '<input type="password" id="accessKey" required autocomplete="off" value="' +
+    value +
+    '"></label>';
+  return owner
+    ? input
+    : '<div id="submissionAccess">' +
+        input +
+        '<label><span><input type="checkbox" id="rememberSubmission" checked> Remember on this device</span></label><small>Anyone using this browser can submit photos. Forget the key in Field log → Keys &amp; review.</small></div>';
+}
 export async function request(path, body, key = "") {
   let r;
   try {
@@ -27,10 +66,12 @@ export async function request(path, body, key = "") {
       Error(data?.error || "Request failed. Try fewer photos or retry."),
       { status: r.status },
     );
-  if (key && /^[a-f0-9]{40,64}$/.test(key)) current = key;
+  if (path !== "submit" && validKey(key)) current = key;
   return data;
 }
 export async function submit(d, key) {
+  const remember =
+    globalThis.document?.getElementById("rememberSubmission")?.checked;
   const body = Object.fromEntries(
     [
       "id",
@@ -67,17 +108,28 @@ export async function submit(d, key) {
     throw Error(
       "Couldn’t confirm every photo. Your draft is saved. Retry without editing.",
     );
+  if (d.photos.length && remember !== undefined) {
+    const uploadKey = reply.uploadKey ?? key.trim();
+    try {
+      if (!remember) localStorage.removeItem(storageKey);
+      else if (validKey(uploadKey)) localStorage.setItem(storageKey, uploadKey);
+    } catch {
+      reply.storageWarning = true;
+    }
+  }
   return reply;
 }
 export function manage({ show, esc, $, toast, refresh }) {
   show(
     '<h2>Manage contributions</h2><form id="unlock">' +
-      keyField().replace("Submission key", "Owner key") +
+      keyField(true) +
       '<button class="primary">Review and manage keys</button></form><button id="forget">Forget key</button>',
   );
   $("forget").onclick = () => {
-    current = "";
     $("accessKey").value = "";
+    $("forget").textContent = forget()
+      ? "Key forgotten on this device"
+      : "Clear this browser’s site storage to forget the key";
   };
   $("unlock").onsubmit = async (e) => {
     e.preventDefault();
