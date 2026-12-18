@@ -79,3 +79,9 @@ On the authenticated server running with FIELD_MODE=private, open `/?field`. The
 The Cloud preview, field map and Pages use the shared catalogue. Reporting a missed sighting leaves the stop in place. Only personal progress, drafts and legacy local records are specific to the browser and origin. The standalone localhost edition retains its own SQLite moderation queue.
 
 On GitHub Pages, Explore automatically requests current listings from the Sites Worker. No private preview connection is needed. The feed is transient and subject to the operator terms above. The shared catalogue remains available when an operator is unavailable.
+
+### Street View search
+
+Select a stop or catalogue entry and choose **Search Street View**. The public Maps URLs work without an API key. The four starting points are 12 metres from the pin and face inward. Google may snap them to a different camera location. The screenshot check runs locally and requires human review. It cannot confirm a visit.
+
+The Sites worker also supports an optional server secret named `GOOGLE_STREET_VIEW_KEY` restricted to Google's Street View Static API. With this configured, the app requests metadata for the nearest outdoor panoramas around the pin, groups identical panorama IDs and links to each result by date and distance. No panorama image is fetched by the backend. Without this secret, Google Maps handles the searches when users open a link. See [Google metadata documentation](https://developers.google.com/maps/documentation/streetview/metadata).

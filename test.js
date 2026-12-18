@@ -246,3 +246,24 @@ test("only one provider pin per documented stop is suppressed, keeping separate 
     );
   }
 });
+import { streetAngle, streetAngles } from "./public/imagery.js";
+test("Street View searches point back to the selected pin and encode panorama IDs", () => {
+  const pin = { lat: 51.01, lon: -114, origin: { lat: 54, lon: -103 } };
+  const views = streetAngles(pin).map(([, url]) => new URL(url));
+  assert.deepEqual(
+    views.map((v) => v.searchParams.get("heading")),
+    ["180", "0", "270", "90"],
+  );
+  assert(
+    views.every(
+      (v) =>
+        v.hostname === "www.google.com" &&
+        v.searchParams.get("pitch") < 0 &&
+        !v.href.includes("-103"),
+    ),
+  );
+  assert.equal(
+    new URL(streetAngle(pin, { ...pin, id: "abc&d" })).searchParams.get("pano"),
+    "abc&d",
+  );
+});

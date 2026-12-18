@@ -262,10 +262,10 @@ export function imagery(p, show) {
     button.disabled = true;
     const url = URL.createObjectURL(file);
     try {
-      const result = await inspectPhoto(url);
+      const result = await inspectPhoto(url, true);
       panel.textContent = result
         ? "Possible corral · Inspect the highlighted area."
-        : "No clear panel pair detected.";
+        : "No clear sign or panel pair detected.";
       if (result) panel.append(result);
     } catch {
       panel.textContent = "Could not check this photo. Try a JPEG or PNG.";
@@ -275,4 +275,137 @@ export function imagery(p, show) {
     }
   };
   searchPhotos(p, document.getElementById("matches"));
+}
+
+// Maps URLs accept heading clockwise from north. Aim at a low panel
+// from near roof height, with room either side for GPS error.
+export function streetAngle(pin, camera) {
+  const east =
+    (pin.lon - camera.lon) * 111320 * Math.cos((pin.lat * Math.PI) / 180);
+  const north = (pin.lat - camera.lat) * 111320;
+  const meters = Math.hypot(east, north);
+  const url = new URL(linksFor(pin)[0][1]);
+  url.searchParams.set(
+    "viewpoint",
+    camera.lat.toFixed(6) + "," + camera.lon.toFixed(6),
+  );
+  if (camera.id) url.searchParams.set("pano", camera.id);
+  if (meters > 1)
+    url.searchParams.set(
+      "heading",
+      String(
+        (Math.round((Math.atan2(east, north) * 180) / Math.PI) + 360) % 360,
+      ),
+    );
+  url.searchParams.set(
+    "pitch",
+    String(-Math.round((Math.atan2(1.9, Math.max(meters, 4)) * 180) / Math.PI)),
+  );
+  url.searchParams.set("fov", meters > 18 ? "55" : "80");
+  return url.href;
+}
+export function streetAngles(pin) {
+  const dy = 12 / 111320,
+    dx = dy / Math.cos((pin.lat * Math.PI) / 180);
+  return [
+    ["North", dy, 0],
+    ["South", -dy, 0],
+    ["East", 0, dx],
+    ["West", 0, -dx],
+  ].map(([side, y, x]) => [
+    "From " + side.toLowerCase(),
+    streetAngle(pin, { lat: pin.lat + y, lon: pin.lon + x }),
+  ]);
+}
+export function streetSearch(pin, show, add) {
+  show(`<h2>Google Street View</h2>
+ <strong id="streetPlace"></strong>
+ <div id="streetResults" class="stack" aria-live="polite">Checking panorama availability…</div>
+ <div class="photoLinks" id="streetAngles"></div>
+ <p>Choose a starting point about 12 m from the pin. Google opens the nearest available panorama. Angles may lead to the same image. Try “See more dates” in Google Maps.</p>
+ <button id="checkStreet">Check a screenshot</button>
+ <input hidden id="streetFile" type="file" accept="image/*">
+ <div id="streetCheck" class="stack" role="status"></div>
+ <small>Checks run on this device. Nothing is uploaded or marked visited.</small>
+ <button class="primary" id="streetVisit">Add photos or visit</button>`);
+  document.getElementById("streetPlace").textContent = [pin.title, pin.corner]
+    .filter(Boolean)
+    .join(" · ");
+  const results = document.getElementById("streetResults"),
+    angles = document.getElementById("streetAngles");
+  const nearest = external("Open nearest Street View", linksFor(pin)[0][1]);
+  nearest.className = "streetNearest";
+  results.before(nearest);
+  for (const pair of streetAngles(pin)) angles.append(external(...pair));
+  const file = document.getElementById("streetFile"),
+    check = document.getElementById("checkStreet"),
+    out = document.getElementById("streetCheck");
+  check.onclick = () => file.click();
+  file.onchange = async () => {
+    const image = file.files[0];
+    if (!image) return;
+    file.value = "";
+    const src = URL.createObjectURL(image);
+    check.disabled = true;
+    out.textContent = "Checking for corral signs and panels…";
+    try {
+      const match = await inspectPhoto(src, true);
+      out.textContent = match
+        ? "Possible corral · Check the highlighted area."
+        : "No clear match. Try a closer view of the sign or artwork.";
+      if (match) out.append(match);
+    } catch {
+      out.textContent = "Couldn’t read this image. Try a JPEG or PNG.";
+    } finally {
+      URL.revokeObjectURL(src);
+      check.disabled = false;
+    }
+  };
+  document.getElementById("streetVisit").onclick = add;
+  lookupPanoramas(pin, results);
+}
+import { root } from "./community.js";
+async function lookupPanoramas(pin, results) {
+  try {
+    const response = await fetch(
+      root +
+        "street-view?" +
+        new URLSearchParams({ lat: pin.lat, lon: pin.lon }),
+      {
+        signal: AbortSignal.timeout(8500),
+        credentials: "omit",
+        cache: "no-store",
+      },
+    );
+    if (!response.ok) throw Error();
+    const data = await response.json();
+    if (!results.isConnected) return;
+    if (data.status === "manual") {
+      results.textContent = "Search from four angles";
+      return;
+    }
+    if (!data.views?.length) {
+      results.textContent =
+        data.status === "ok"
+          ? "No nearby panorama returned. Try a wider search below."
+          : "Panorama lookup unavailable. Try these angles.";
+      return;
+    }
+    results.textContent = "Google Maps · Nearby panoramas";
+    for (const v of data.views.sort(
+      (a, b) => distance(pin, a) - distance(pin, b),
+    )) {
+      results.append(
+        external(
+          (v.date || "Date unknown") +
+            " · " +
+            Math.round(distance(pin, v)) +
+            " m from pin",
+          streetAngle(pin, v),
+        ),
+      );
+    }
+  } catch {
+    results.textContent = "Panorama lookup unavailable. Try these angles.";
+  }
 }

@@ -87,7 +87,7 @@ export function findPanels({ width, height, data }) {
 
 // Only show a result after inspecting pixels. Keep the original aspect ratio
 // so the highlighted area stays aligned with the two panels.
-export async function inspectPhoto(src) {
+export async function inspectPhoto(src, street = false) {
   const image = new Image();
   image.crossOrigin = "anonymous";
   image.referrerPolicy = "no-referrer";
@@ -114,7 +114,8 @@ export async function inspectPhoto(src) {
   canvas.height = Math.round(image.naturalHeight * scale);
   const ctx = canvas.getContext("2d");
   ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-  const box = findPanels(ctx.getImageData(0, 0, canvas.width, canvas.height));
+  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const box = (street && findParkingPanel(pixels)) || findPanels(pixels);
   if (!box) return null;
   const result = document.createElement("span"),
     outline = document.createElement("span");
@@ -127,4 +128,88 @@ export async function inspectPhoto(src) {
   });
   result.append(image, outline);
   return result;
+}
+
+// A second cue for user-selected street screenshots: dark parking panel,
+// pale P disc on the left, scooter pictogram on the right and two lines
+// of lettering below. An approximate pattern is only a prompt for review.
+export function findParkingPanel({ width, height, data }) {
+  const stride = width + 1;
+  const sums = new Uint32Array(stride * (height + 1));
+  for (let y = 0; y < height; y++) {
+    let row = 0;
+    for (let x = 0; x < width; x++) {
+      const k = 4 * (y * width + x);
+      row += Math.round((data[k] + 2 * data[k + 1] + data[k + 2]) / 4);
+      sums[(y + 1) * stride + x + 1] = sums[y * stride + x + 1] + row;
+    }
+  }
+  let best = null;
+  for (
+    let size = 32;
+    size <= Math.min(width * 0.66, height * 0.45);
+    size = Math.ceil(size * 1.1)
+  ) {
+    const step = Math.max(1, Math.round(size * 0.045));
+    for (let y = Math.floor(height * 0.12); y + size < height * 0.92; y += step)
+      for (let x = 0; x + size < width; x += step) {
+        function mean(a, b, c, d) {
+          const l = x + Math.round(a * size),
+            r = x + Math.round(c * size),
+            t = y + Math.round(b * size),
+            u = y + Math.round(d * size);
+          return (
+            (sums[u * stride + r] -
+              sums[u * stride + l] -
+              sums[t * stride + r] +
+              sums[t * stride + l]) /
+            ((r - l) * (u - t))
+          );
+        }
+        const dark = mean(0.11, 0.27, 0.17, 0.75);
+        if (
+          dark > 85 ||
+          mean(0.76, 0.18, 0.92, 0.48) > 85 ||
+          mean(0.16, 0.59, 0.31, 0.78) > 85
+        )
+          continue;
+        const disc = mean(0.2, 0.25, 0.4, 0.46);
+        if (disc < dark + 38) continue;
+        const figure = mean(0.46, 0.21, 0.64, 0.53),
+          text = mean(0.37, 0.59, 0.72, 0.75);
+        if (figure < dark + 21 || text < dark + 15) continue;
+        const rail = Math.min(
+          mean(0, 0.22, 0.07, 0.8),
+          mean(0.93, 0.19, 1, 0.77),
+        );
+        if (rail < dark + 45) continue;
+        const shade = Math.max(
+          dark,
+          mean(0.76, 0.3, 0.9, 0.51),
+          mean(0.18, 0.54, 0.32, 0.8),
+          mean(0.77, 0.68, 0.88, 0.77),
+          mean(0.2, 0.13, 0.38, 0.2),
+        );
+        const light = Math.min(
+          disc,
+          figure,
+          text,
+          mean(0.21, 0.31, 0.26, 0.42),
+          mean(0.46, 0.35, 0.54, 0.49),
+          mean(0.48, 0.71, 0.65, 0.76),
+        );
+        if (light < shade + 9 || disc > 180 || figure > 158 || text > 135)
+          continue;
+        const score = (disc + figure + text + rail - 4 * shade) / 1020;
+        if (score > 0.18 && score > (best?.score || 0))
+          best = {
+            x: x / width,
+            y: y / height,
+            w: size / width,
+            h: size / height,
+            score,
+          };
+      }
+  }
+  return best;
 }

@@ -990,3 +990,12 @@ a,
     padding-inline: 7px;
   }
 }
+#streetView, #siteStreetView {color:var(--green);width:100%}
+.streetNearest {background:var(--ink);color:white;text-decoration:none;text-align:center;font-weight:750;border-radius:12px;padding:13px;display:block}
+#streetResults {font-size:14px;font-weight:700}
+#streetResults a {padding:10px;color:var(--green)}
+#streetAngles a {background:white;color:var(--ink);font-weight:700}
+#streetAngles a:focus, #streetAngles a:hover {background:var(--green);color:white}
+#streetCheck:empty{display:none}
+#streetCheck img {max-height:40vh;width:auto;max-width:100%}
+#streetCheck .detected {width:fit-content;margin:auto}
